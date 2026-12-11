@@ -22,8 +22,9 @@ use crate::chaos::session::SessionState;
 use crate::relay::classification::{Direction, MessageKind, Phase};
 use crate::relay::hook::{ChaosAction, FrameContext, HookDecision, RelayHooks};
 use crate::relay::{
-    BodyAccess, Frame, RelayError, SessionFilters, SuppressionAction, SuppressionWindow,
+    BodyAccess, Frame, RelayError, SessionFilters, SuppressionAction, SuppressionWindow, TxnStatus,
 };
+use crate::session::SessionStats;
 
 /// The fields the log needs from the winning rule/decision. Grouped to keep
 /// `record` under the argument-count lint without cloning on the hot path.
@@ -45,6 +46,7 @@ pub(crate) struct ChaosHooks {
     /// Decision entries whose suppressed-message counters are still being
     /// updated, oldest window first.
     armed_logs: VecDeque<u64>,
+    stats: Option<Arc<SessionStats>>,
 }
 
 impl ChaosHooks {
@@ -57,7 +59,14 @@ impl ChaosHooks {
             filters,
             suppression: SuppressionWindow::new(),
             armed_logs: VecDeque::new(),
+            stats: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_stats(mut self, stats: Arc<SessionStats>) -> Self {
+        self.stats = Some(stats);
+        self
     }
 
     fn handle_suppression(&mut self, ctx: &FrameContext<'_>) -> Option<HookDecision> {
@@ -124,6 +133,16 @@ impl RelayHooks for ChaosHooks {
         ctx: &FrameContext<'_>,
         frame: &Frame,
     ) -> Result<HookDecision, RelayError> {
+        if let Some(stats) = &self.stats {
+            stats.record_message(ctx.direction == Direction::FrontendToBackend);
+            stats.set_state(
+                txn_code(ctx.txn),
+                phase_code(ctx.phase),
+                mode_code(ctx.mode),
+            );
+            stats.set_last_query(ctx.last_query.map(|captured| captured.text.as_str()));
+        }
+
         if let Some(suppressed) = self.handle_suppression(ctx) {
             return Ok(suppressed);
         }
@@ -167,6 +186,12 @@ impl RelayHooks for ChaosHooks {
         };
         let log_id = self.record(&meta, &planned, rule, plan.epoch());
 
+        if planned.result == DecisionResult::Injected {
+            if let Some(stats) = &self.stats {
+                stats.record_chaos_hit();
+            }
+        }
+
         if planned.suppress {
             self.suppression.arm();
             self.armed_logs.push_back(log_id);
@@ -208,6 +233,32 @@ fn phase_name(phase: Phase) -> &'static str {
         Phase::Copy => "copy",
         Phase::Ready => "ready",
         Phase::Terminate => "terminate",
+    }
+}
+
+fn phase_code(phase: Phase) -> u8 {
+    match phase {
+        Phase::Startup => 1,
+        Phase::Auth => 2,
+        Phase::Query => 3,
+        Phase::Copy => 4,
+        Phase::Ready => 5,
+        Phase::Terminate => 6,
+    }
+}
+
+fn txn_code(txn: TxnStatus) -> u8 {
+    match txn {
+        TxnStatus::Idle => 0,
+        TxnStatus::InTransaction => 1,
+        TxnStatus::Failed => 2,
+    }
+}
+
+fn mode_code(mode: crate::relay::Mode) -> u8 {
+    match mode {
+        crate::relay::Mode::Raw => 0,
+        crate::relay::Mode::Framed => 1,
     }
 }
 

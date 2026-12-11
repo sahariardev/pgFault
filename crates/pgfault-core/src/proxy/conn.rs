@@ -1,3 +1,4 @@
+use crate::chaos::engine::ChaosEngine;
 use crate::proxy::auth::verifier::VerifierProvider;
 use crate::proxy::backend::registry::Registry;
 use crate::proxy::backend::registry::SessionGuard;
@@ -16,7 +17,8 @@ use crate::proxy::replication_mode::ReplicationMode;
 use crate::proxy::startup_config_parse_util::{parse_options, parse_replication_mode};
 use crate::proxy::tls::FrontendTls;
 use crate::proxy::InternalError;
-use crate::relay::{EpochWatcher, NoChaosPlan, RelayConfig, RelaySession, SessionFilters};
+use crate::relay::{EpochWatcher, ModePlan, RelayConfig, RelaySession, SessionFilters};
+use crate::session::{SessionInfo, SessionRegistry};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -48,6 +50,9 @@ pub struct Conn<V: VerifierProvider> {
     pub config: Arc<Config>,
     relay_config: Option<Arc<RelayConfig>>,
     session_guard: Option<SessionGuard>,
+    engine: Option<Arc<ChaosEngine>>,
+    sessions: Option<Arc<SessionRegistry>>,
+    peer: Option<String>,
 }
 
 pub const CANCEL_REQUEST_CODE: u32 = (1234 << 16) | 5678;
@@ -112,7 +117,19 @@ impl<V: VerifierProvider> Conn<V> {
             config,
             relay_config: None,
             session_guard: None,
+            engine: None,
+            sessions: None,
+            peer: None,
         }
+    }
+
+    pub(crate) fn set_chaos(&mut self, engine: Arc<ChaosEngine>, sessions: Arc<SessionRegistry>) {
+        self.engine = Some(engine);
+        self.sessions = Some(sessions);
+    }
+
+    pub(crate) fn set_peer(&mut self, peer: String) {
+        self.peer = Some(peer);
     }
 
     pub(crate) fn set_relay_config(&mut self, relay_config: Arc<RelayConfig>) {
@@ -172,8 +189,23 @@ impl<V: VerifierProvider> Conn<V> {
             application_name: self.params.get("application_name").cloned(),
         };
 
-        let (_shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
-        let (_epoch_tx, epoch) = tokio::sync::watch::channel(0);
+        let engine = self.engine.clone().unwrap_or_else(|| ChaosEngine::empty(0));
+        let sessions = self.sessions.clone().unwrap_or_default();
+
+        let handle = sessions.register(
+            SessionInfo {
+                user: self.user.clone(),
+                database: self.database.clone(),
+                application_name: self.params.get("application_name").cloned(),
+                peer: self.peer.clone().unwrap_or_default(),
+                backend: self.config.backend.address.clone(),
+            },
+            self.config.limits.capture_query_text,
+        );
+
+        let shutdown = handle.shutdown.clone();
+        let hooks = engine.hooks_with_stats(handle.id, filters.clone(), Arc::clone(&handle.stats));
+
         let mut session = RelaySession::new(
             Box::new(frontend_read),
             Box::new(frontend_write),
@@ -182,17 +214,21 @@ impl<V: VerifierProvider> Conn<V> {
             relay_config,
             Arc::clone(&self.pool),
             shutdown,
-            Arc::new(NoChaosPlan),
+            Arc::clone(&engine) as Arc<dyn ModePlan>,
             filters,
-            false,
-            EpochWatcher::new(epoch),
+            true,
+            EpochWatcher::new(engine.subscribe()),
         );
+        session.with_hooks(Box::new(hooks));
+        session.set_admin_killed(Arc::clone(&handle.admin_killed));
         session.set_permit(permit);
 
-        crate::relay::run(session)
+        let outcome = crate::relay::run(session)
             .await
             .map(|_outcome| ())
-            .map_err(|error| Box::new(error) as InternalError)
+            .map_err(|error| Box::new(error) as InternalError);
+        drop(handle);
+        outcome
     }
 
     async fn take_frontend_io(&mut self) -> Result<(PrefixedReader, ConnWrite), InternalError> {

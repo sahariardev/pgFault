@@ -6,6 +6,7 @@
 
 #![allow(dead_code)] // task 7 scaffolding: wired to the control plane in task 8
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -17,6 +18,7 @@ use crate::chaos::metrics::ChaosMetrics;
 use crate::chaos::plan::Plan;
 use crate::chaos::session::SessionState;
 use crate::relay::{ModePlan, SessionFilters};
+use crate::session::SessionStats;
 
 pub(crate) const DEFAULT_DECISION_LOG_CAPACITY: usize = 4_096;
 
@@ -27,6 +29,10 @@ pub(crate) struct ChaosEngine {
     epoch: watch::Sender<u64>,
     pub(crate) log: Arc<DecisionLog>,
     pub(crate) metrics: Arc<ChaosMetrics>,
+    /// When the control plane is enabled, keep sessions framed even before a
+    /// rule exists so a rule added later can affect live traffic without a
+    /// reconnect.
+    always_frame: AtomicBool,
 }
 
 impl ChaosEngine {
@@ -39,6 +45,7 @@ impl ChaosEngine {
             epoch: epoch_tx,
             log: Arc::new(DecisionLog::new(log_capacity)),
             metrics: Arc::new(ChaosMetrics::default()),
+            always_frame: AtomicBool::new(false),
         })
     }
 
@@ -75,8 +82,25 @@ impl ChaosEngine {
     }
 
     #[must_use]
+    pub(crate) fn hooks_with_stats(
+        self: &Arc<Self>,
+        session_id: u64,
+        filters: SessionFilters,
+        stats: Arc<SessionStats>,
+    ) -> ChaosHooks {
+        self.hooks(session_id, filters).with_stats(stats)
+    }
+
+    #[must_use]
     pub(crate) fn log(&self) -> &Arc<DecisionLog> {
         &self.log
+    }
+
+    /// Keep every session in framed mode, even with an empty plan. Called when
+    /// the control plane is enabled so a live session can pick up the first
+    /// rule without reconnecting.
+    pub(crate) fn set_always_frame(&self, enabled: bool) {
+        self.always_frame.store(enabled, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -91,7 +115,7 @@ impl ModePlan for ChaosEngine {
     }
 
     fn could_match(&self, filters: &SessionFilters) -> bool {
-        self.plan.load().could_match(filters)
+        self.always_frame.load(Ordering::Relaxed) || self.plan.load().could_match(filters)
     }
 }
 

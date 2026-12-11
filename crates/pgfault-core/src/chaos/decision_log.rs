@@ -12,8 +12,11 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+
 /// Outcome of applying one rule to one message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum DecisionResult {
     /// The action was applied to the wire.
     Injected,
@@ -44,7 +47,7 @@ impl DecisionResult {
 
 /// One decision. Field names are the contract the control plane and task 16
 /// build on; keep them stable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct DecisionEntry {
     pub id: u64,
     pub ts_ms: u64,

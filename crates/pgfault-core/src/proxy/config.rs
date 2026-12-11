@@ -15,6 +15,41 @@ pub struct Config {
     pub credentials: CredentialsConfig,
     #[serde(default)]
     pub backend: BackendConfig,
+    #[serde(default)]
+    pub control: ControlConfig,
+}
+
+/// HTTP control plane (task 8). It is off the data path: mutations validate,
+/// compile, and swap an immutable plan; reads snapshot the registry/log.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ControlConfig {
+    #[serde(default = "default_control_bind")]
+    pub bind: String,
+
+    /// Environment variable holding the bearer token. Never a literal in YAML.
+    #[serde(default = "default_control_token_env")]
+    pub token_env: String,
+
+    #[serde(default = "default_control_max_body_bytes")]
+    pub max_body_bytes: usize,
+
+    #[serde(default = "default_control_rate_limit")]
+    pub rate_limit_per_second: u32,
+
+    #[serde(default = "default_control_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            bind: default_control_bind(),
+            token_env: default_control_token_env(),
+            max_body_bytes: default_control_max_body_bytes(),
+            rate_limit_per_second: default_control_rate_limit(),
+            enabled: default_control_enabled(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,6 +233,26 @@ fn default_max_connections() -> u32 {
     DEFAULT_MAX_CONNECTIONS
 }
 
+fn default_control_bind() -> String {
+    "127.0.0.1:6433".to_owned()
+}
+
+fn default_control_token_env() -> String {
+    "PGFAULT_API_TOKEN".to_owned()
+}
+
+fn default_control_max_body_bytes() -> usize {
+    64 * 1024
+}
+
+fn default_control_rate_limit() -> u32 {
+    50
+}
+
+fn default_control_enabled() -> bool {
+    true
+}
+
 fn default_authentication_timeout_ms() -> u64 {
     60_000
 }
@@ -236,6 +291,13 @@ impl Config {
         self.listen.frontend.parse().map_err(|_| {
             ConfigError::single("listen.frontend", "must be a host:port socket address")
         })
+    }
+
+    pub fn control_addr(&self) -> Result<SocketAddr, ConfigError> {
+        self.control
+            .bind
+            .parse()
+            .map_err(|_| ConfigError::single("control.bind", "must be a host:port socket address"))
     }
 
     pub fn authentication_timeout(&self) -> Duration {
