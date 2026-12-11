@@ -127,7 +127,7 @@ pub async fn serve(listener: TcpListener, state: ServerState) -> anyhow::Result<
             }
         };
 
-        if let Err(error) = socket.set_nodelay(true) {
+        if let Err(error) = configure_stream(&socket) {
             warn!(%peer, %error, "failed to set TCP_NODELAY");
         }
 
@@ -162,5 +162,29 @@ pub async fn serve(listener: TcpListener, state: ServerState) -> anyhow::Result<
                 warn!(conn_id, %peer, "session ended with a fault: {error}");
             }
         });
+    }
+}
+
+/// Small protocol messages dominate PostgreSQL traffic, so Nagle's algorithm
+/// must stay off. Kept as a named function so a test can prove it is applied.
+fn configure_stream(socket: &tokio::net::TcpStream) -> std::io::Result<()> {
+    socket.set_nodelay(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn accepted_sockets_enable_tcp_nodelay() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let addr = listener.local_addr().expect("addr");
+        let accept = tokio::spawn(async move { listener.accept().await.expect("accept").0 });
+        let _client = TcpStream::connect(addr).await.expect("client");
+        let server = accept.await.expect("task");
+
+        configure_stream(&server).expect("configure");
+        assert!(server.nodelay().expect("read option"));
     }
 }

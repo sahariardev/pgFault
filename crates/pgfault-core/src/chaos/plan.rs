@@ -388,4 +388,43 @@ action: {type: drop}
         ready.phase = Phase::Ready;
         assert!(plan.decide(&ready, &mut session()).is_none());
     }
+
+    #[test]
+    fn chaos_match_cost_stays_within_the_documented_budget() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let cases = [(0usize, 1.0_f64), (1, 1.5), (20, 4.0)];
+
+        for (rule_count, budget_us) in cases {
+            let rules: Vec<Rule> = (0..rule_count)
+                .map(|index| {
+                    rule(&format!(
+                        "id: r{index}\nmatch: {{direction: backend_to_frontend}}\naction: {{type: drop}}\n"
+                    ))
+                })
+                .collect();
+            let plan = Plan::compile(rules, 1).expect("plan");
+            let message = meta(b'Q');
+            let mut state = session();
+
+            for _ in 0..2_000 {
+                black_box(plan.decide(black_box(&message), &mut state));
+            }
+
+            let iterations = 20_000u32;
+            let start = Instant::now();
+            for _ in 0..iterations {
+                black_box(plan.decide(black_box(&message), &mut state));
+            }
+            let per_message_us =
+                start.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(iterations);
+
+            println!("{rule_count} rules: {per_message_us:.3} us/message");
+            assert!(
+                per_message_us <= budget_us,
+                "{rule_count} rules cost {per_message_us:.3} us/message, budget {budget_us} us"
+            );
+        }
+    }
 }
