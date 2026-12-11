@@ -161,7 +161,36 @@ docs/                    # static GitHub Pages site
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
+
+# fast-path allocation gate (< 0.05 allocations/message)
+cargo test -p pgfault-core --test alloc
+
+# prove the tests detect regressions
+python3 scripts/mutation_check.py
+
+# real PostgreSQL 14 + 18 (Docker; skipped when PGFAULT_E2E is unset)
+docker compose -f docker/compose.yaml up -d --wait
+PGFAULT_E2E=1 \
+PGFAULT_E2E_BACKEND=127.0.0.1:55432 \
+PGFAULT_E2E_PG18=127.0.0.1:55433 \
+PGFAULT_PERF=1 \
+cargo test -p pgfault --test e2e -- --nocapture
+docker compose -f docker/compose.yaml down -v
 ```
+
+Performance budgets and the measurement rules are in
+[`PERFORMANCE.md`](PERFORMANCE.md). The nightly workflow is
+[`.github/workflows/e2e.yml`](.github/workflows/e2e.yml).
+
+---
+
+## Release v0.1 scope
+
+Included: the chaos core, the HTTP control plane, the live session registry,
+metrics/decision log, and the performance/injection gates.
+
+Not included: the semantic protocol engine (typed message model, value codecs,
+query AST/rewrites, semantic chaos). That is the v0.2 milestone.
 
 ---
 
