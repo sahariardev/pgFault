@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>API reference — pgFault</title>
+    <meta
+      name="description"
+      content="pgFault rule schema, action reference, safety matrix, Rust library API, decision log, and planned HTTP control plane."
+    />
+    <link rel="stylesheet" href="assets/style.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233ecf8e'/%3E%3Cpath d='M9 12c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v3c0 1.7-3.1 3-7 3s-7-1.3-7-3v-3z' fill='white'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#3ecf8e" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="index.html" aria-label="pgFault home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 8c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3Zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v4c0 1.7-3.1 3-7 3s-7-1.3-7-3v-4Z"
+                fill="#ffffff"
+              />
+            </svg>
+          </span>
+          <span>pgFault</span>
+          <span class="brand-sub">v0.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="index.html">Overview</a>
+          <a href="api.html" class="active">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgfault" class="nav-cta btn btn-primary btn-sm">GitHub</a>
+        </nav>
+
+        <button class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">
+          <span></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <aside class="sidebar" aria-label="API sections">
+        <p class="sidebar-title">Reference</p>
+        <a href="#overview" class="active">Overview</a>
+        <a href="#schema">Rule schema</a>
+        <a href="#match">Match fields</a>
+        <a href="#actions">Actions</a>
+        <a href="#modes">Safe vs raw</a>
+        <a href="#rust-api">Rust API</a>
+        <a href="#lifecycle">Lifecycle</a>
+        <a href="#validation">Validation</a>
+        <a href="#decision-log">Decision log</a>
+        <a href="#metrics">Metrics</a>
+        <a href="#limits">Limits</a>
+        <a href="#http">HTTP (planned)</a>
+      </aside>
+
+      <div class="content">
+        <section id="overview">
+          <span class="eyebrow"><span class="dot"></span> Reference</span>
+          <h1>API reference</h1>
+          <p class="lede">
+            The chaos core is a Rust library. Task 8 adds the HTTP control plane
+            that validates, installs, and explains these rules; the endpoints are
+            listed at the end so the contract is visible early.
+          </p>
+
+          <div class="callout">
+            <span class="icon" aria-hidden="true">i</span>
+            <p>
+              In <code>v0.1</code> the chaos module is crate-private. The Rust
+              signatures below are the internal API the control plane will
+              publish; field names and semantics are the stable part.
+            </p>
+          </div>
+        </section>
+
+        <h2 id="schema">Rule schema</h2>
+        <p>
+          A rule is immutable configuration. Everything that changes per
+          connection — budgets, RNG, suppression state — lives in the session,
+          not here.
+        </p>
+
+        <div class="code-card">
+          <div class="code-head">
+            <span><span class="dots"><span></span><span></span><span></span></span> rule.yaml</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code><span class="k">schema_version</span>: 1            <span class="c"># default; v1 only</span>
+<span class="k">id</span>: slow-selects            <span class="c"># required, stable, unique</span>
+<span class="k">enabled</span>: true                <span class="c"># default true</span>
+<span class="k">mode</span>: safe                   <span class="c"># safe (default) | raw</span>
+<span class="k">priority</span>: 100                 <span class="c"># higher wins; ties by insertion order</span>
+<span class="k">match</span>:
+  <span class="k">direction</span>: frontend_to_backend   <span class="c"># required</span>
+  <span class="k">phase</span>: query                     <span class="c"># default any</span>
+  <span class="k">message_type</span>: [<span class="s">"Q"</span>, <span class="s">"P"</span>]         <span class="c"># empty = any</span>
+  <span class="k">user</span>: alice                      <span class="c"># optional, exact</span>
+  <span class="k">database</span>: appdb                  <span class="c"># optional, exact</span>
+  <span class="k">application_name</span>: psql          <span class="c"># optional, exact</span>
+  <span class="k">query_regex</span>: <span class="s">"(?i)^\\s*select"</span>   <span class="c"># Q/P text only</span>
+  <span class="k">txn_status</span>: idle                 <span class="c"># any (default) | idle | in_transaction | failed</span>
+  <span class="k">probability</span>: 1.0                 <span class="c"># 0.0 – 1.0</span>
+  <span class="k">skip</span>: 0                          <span class="c"># ignore the first N matches</span>
+  <span class="k">count</span>: 3                         <span class="c"># max injections per session; absent = unlimited</span>
+  <span class="k">seed</span>: 42                         <span class="c"># absent = draw one per session</span>
+<span class="k">action</span>:
+  <span class="k">type</span>: delay
+  <span class="k">delay_ms</span>: 500
+  <span class="k">jitter_ms</span>: 50</code></pre>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>schema_version</code></td><td><code>1</code></td><td>Only v1 is accepted today; the field exists for task 16.</td></tr>
+              <tr><td><code>id</code></td><td>—</td><td>Required. Lowercase letters, digits, <code>-</code>, <code>_</code>; ≤ 63 chars; unique per plan.</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Disabled rules stay in the plan but never match.</td></tr>
+              <tr><td><code>mode</code></td><td><code>safe</code></td><td><code>safe</code> rewrites/refuses unsafe faults; <code>raw</code> applies them as written.</td></tr>
+              <tr><td><code>priority</code></td><td><code>0</code></td><td>Higher wins. Stable sort preserves insertion order on ties.</td></tr>
+              <tr><td><code>match</code></td><td>—</td><td>Required. See the next section.</td></tr>
+              <tr><td><code>action</code></td><td>—</td><td>Required. Exactly one action per rule.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="match">Match fields</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Type</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>direction</code></td><td>enum</td><td><code>frontend_to_backend</code>, <code>backend_to_frontend</code>, <code>both</code>.</td></tr>
+              <tr><td><code>phase</code></td><td>enum</td><td><code>any</code> (default), <code>startup</code>, <code>auth</code>, <code>query</code>, <code>copy</code>, <code>ready</code>, <code>terminate</code>.</td></tr>
+              <tr><td><code>message_type</code></td><td>list of one-char strings</td><td>Protocol type bytes, interpreted per direction. Empty means any type.</td></tr>
+              <tr><td><code>user</code>, <code>database</code></td><td>string</td><td>Exact match from the startup packet. ≤ 63 chars.</td></tr>
+              <tr><td><code>application_name</code></td><td>string</td><td>Exact match. Useful for pinning chaos to one CI job. ≤ 64 chars.</td></tr>
+              <tr><td><code>query_regex</code></td><td>regex string</td><td>Matched against captured <code>Q</code>/<code>P</code> text. Only valid for a frontend-capable direction and the <code>query</code>/<code>any</code> phase.</td></tr>
+              <tr><td><code>txn_status</code></td><td>enum</td><td><code>any</code> (default), <code>idle</code>, <code>in_transaction</code>, <code>failed</code>. <code>idle</code> is the safest error-injection target.</td></tr>
+              <tr><td><code>probability</code></td><td>float</td><td><code>0.0 – 1.0</code>; exactly one seeded draw per matched message.</td></tr>
+              <tr><td><code>skip</code></td><td>integer ≥ 0</td><td>Ignore the first N structural matches in the session.</td></tr>
+              <tr><td><code>count</code></td><td>integer ≥ 1</td><td>Maximum <em>injections</em> per session. Absent means unlimited.</td></tr>
+              <tr><td><code>seed</code></td><td>u64</td><td>Per-session RNG = <code>ChaCha8(seed ^ mix(session_id))</code>. Absent = entropy seed, recorded in the log.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="actions">Actions</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Type</th><th>Parameters</th><th>Effect</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>delay</code></td><td><code>delay_ms</code>, <code>jitter_ms</code></td><td>Sleep before forwarding. Jitter is derived from the seeded draw.</td></tr>
+              <tr><td><code>stall</code></td><td><code>stall_ms</code></td><td>Forwarding delay at this layer; a true read-side stall belongs to the I/O owner.</td></tr>
+              <tr><td><code>drop</code></td><td>—</td><td>Do not forward. Safe mode rewrites a dropped query to an error + <code>Z</code>.</td></tr>
+              <tr><td><code>duplicate</code></td><td><code>times</code> (default <code>1</code>)</td><td>Write the frame <code>times + 1</code> times. Safe only for <code>N</code>, <code>A</code>, <code>D</code>.</td></tr>
+              <tr><td><code>replace</code></td><td><code>payload_text</code> or <code>payload_hex</code></td><td>Substitute the body with a valid re-frame. Refused/degraded for streamed bodies.</td></tr>
+              <tr><td><code>truncate</code></td><td><code>bytes</code></td><td>Declare the full length but emit fewer body bytes. Raw only.</td></tr>
+              <tr><td><code>error_response</code></td><td><code>severity</code>, <code>sqlstate</code>, <code>message</code></td><td>Forward the query, suppress the real response, synthesize <code>E</code> + <code>Z</code>.</td></tr>
+              <tr><td><code>notice</code></td><td><code>severity</code>, <code>sqlstate</code>, <code>message</code></td><td>Emit a <code>NoticeResponse</code>; the original message is still forwarded.</td></tr>
+              <tr><td><code>tcp_reset</code></td><td>—</td><td>Close the session. A real <code>SO_LINGER 0</code> RST is performed by the connection owner.</td></tr>
+              <tr><td><code>terminate</code></td><td><code>send_error_first</code></td><td>Close the session, optionally after a <code>FATAL</code> error.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="modes">Safe vs raw</h2>
+        <p>
+          The planner returns one of four explicit outcomes: <code>injected</code>,
+          <code>refused</code>, <code>degraded</code>, or <code>unevaluable</code>
+          (reserved for v2). Refusals are log entries with a reason — the stream
+          is left untouched.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Situation</th><th><code>safe</code></th><th><code>raw</code></th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>drop</code> a frontend <code>Q</code>/<code>P</code></td><td><code>E</code> 57014 + <code>Z</code>, query not sent</td><td>drop; client hangs</td></tr>
+              <tr><td><code>drop</code> <code>Z</code>/<code>E</code>/<code>C</code></td><td>refused</td><td>applied</td></tr>
+              <tr><td><code>drop</code> a backend <code>D</code></td><td>applied (truncated result)</td><td>applied</td></tr>
+              <tr><td><code>duplicate</code> a query</td><td>refused</td><td>applied</td></tr>
+              <tr><td><code>truncate</code></td><td>refused</td><td>applied</td></tr>
+              <tr><td><code>error_response</code> in a failed transaction</td><td>refused</td><td>refused</td></tr>
+              <tr><td>body rewrite on a streamed message</td><td>degraded to delay</td><td>degraded to delay</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="rust-api">Rust API</h2>
+        <p>
+          The core is split into data (<code>Rule</code>), compiled form
+          (<code>CompiledRule</code>), the shared plan, and per-session state.
+          The relay calls one method per frame.
+        </p>
+
+        <div class="code-card">
+          <div class="code-head">
+            <span><span class="dots"><span></span><span></span><span></span></span> src/chaos/</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code><span class="c">// rule.rs — data + validation + compiled matcher</span>
+Rule { schema_version, id, enabled, mode, priority, matcher, action }
+Rule::validate(&amp;self) -&gt; Result&lt;(), RuleError&gt;
+Rule::compile(self) -&gt; Result&lt;CompiledRule, RuleError&gt;
+CompiledRule::matches(&amp;self, meta: &amp;MessageMeta) -&gt; bool
+
+<span class="c">// plan.rs — immutable, priority sorted</span>
+Plan::compile(rules: Vec&lt;Rule&gt;, epoch: u64) -&gt; Result&lt;Plan, RuleError&gt;
+Plan::decide(&amp;self, meta: &amp;MessageMeta, session: &amp;mut SessionState)
+    -&gt; Option&lt;Decision&gt;
+
+<span class="c">// session.rs — per connection</span>
+SessionState::new(session_id: u64, filters: SessionFilters)
+SessionState::attempt(&amp;mut self, rule: &amp;CompiledRule) -&gt; Option&lt;RuleAttempt&gt;
+SessionState::prune(&amp;mut self, live: &amp;HashSet&lt;RuleKey&gt;)
+
+<span class="c">// engine.rs — live swap + shared log/metrics</span>
+ChaosEngine::new(plan: Plan, log_capacity: usize) -&gt; Arc&lt;ChaosEngine&gt;
+ChaosEngine::install(&amp;self, plan: Plan)
+ChaosEngine::hooks(&amp;self, session_id, filters) -&gt; ChaosHooks
+ChaosEngine::{subscribe, plan_epoch, log, metrics}
+
+<span class="c">// hook.rs — the relay adapter</span>
+impl RelayHooks for ChaosHooks {
+    fn on_frame(&amp;mut self, ctx: &amp;FrameContext, frame: &amp;Frame)
+        -&gt; Result&lt;HookDecision, RelayError&gt;
+}</code></pre>
+        </div>
+
+        <h3>Creating a plan</h3>
+        <pre><code><span class="k">let</span> rules: Vec&lt;Rule&gt; = serde_yaml::from_str(yaml)?;
+<span class="k">let</span> plan = Plan::compile(rules, <span class="n">1</span>)?;
+<span class="k">let</span> engine = ChaosEngine::new(plan, <span class="n">4_096</span>);
+
+<span class="c">// one per connection</span>
+<span class="k">let</span> mut hooks = engine.hooks(session_id, filters);
+<span class="c">// the relay calls this once per frame</span>
+<span class="k">let</span> decision = hooks.on_frame(&amp;ctx, &amp;frame)?;</code></pre>
+
+        <h2 id="lifecycle">Lifecycle</h2>
+        <div class="flow">
+          <div class="flow-step">
+            <div class="num">1</div>
+            <h4>Validate</h4>
+            <p>types, ranges, regex, impossible combinations</p>
+          </div>
+          <div class="flow-step">
+            <div class="num">2</div>
+            <h4>Compile</h4>
+            <p>regex once, sort by priority, freeze</p>
+          </div>
+          <div class="flow-step">
+            <div class="num">3</div>
+            <h4>Swap</h4>
+            <p><code>ArcSwap</code> + epoch notification</p>
+          </div>
+          <div class="flow-step">
+            <div class="num">4</div>
+            <h4>Decide</h4>
+            <p>filters → budgets → draw → policy</p>
+          </div>
+        </div>
+        <p>
+          A plan swap does not reset live budgets: counters are keyed by
+          <code>rule id + content fingerprint</code>. Editing a rule resets its
+          own counters; adding another rule does not.
+        </p>
+
+        <h2 id="validation">Validation</h2>
+        <p>
+          Compile-time errors are field-addressed. Every rule is checked before
+          it can reach traffic:
+        </p>
+        <ul>
+          <li>unknown fields are rejected (no silent typos);</li>
+          <li><code>id</code> pattern and length, unique per plan;</li>
+          <li><code>probability</code> in <code>[0, 1]</code>; <code>count ≥ 1</code>;</li>
+          <li>delay ≤ 60 s; jitter ≤ delay; stall ≤ 60 s;</li>
+          <li>payload ≤ 1 MiB; hex well-formed; exactly one payload form;</li>
+          <li>severity in the PostgreSQL set; SQLSTATE exactly 5 alphanumerics;</li>
+          <li>regex compiles with size/DFA limits; dead combinations (backend + query regex) rejected.</li>
+        </ul>
+        <div class="callout callout-warn">
+          <span class="icon" aria-hidden="true">!</span>
+          <p>
+            Runtime refusals are different from compile-time errors: the rule is
+            valid, but the action is unsafe for <em>this message</em>. They are
+            returned as <code>result: refused</code> in the decision log.
+          </p>
+        </div>
+
+        <h2 id="decision-log">Decision log</h2>
+        <p>
+          A bounded ring buffer (default 4,096 entries) with cursor pagination.
+          Entries are created only for messages that matched a rule.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>id</code>, <code>ts_ms</code>, <code>session</code></td><td>Correlation</td></tr>
+              <tr><td><code>rule</code>, <code>epoch</code></td><td>Which rule version fired</td></tr>
+              <tr><td><code>direction</code>, <code>message_type</code>, <code>phase</code></td><td>What was seen</td></tr>
+              <tr><td><code>action</code>, <code>mode</code>, <code>result</code></td><td><code>injected</code> / <code>refused</code> / <code>degraded</code></td></tr>
+              <tr><td><code>seed</code>, <code>draw</code>, <code>hit_index</code></td><td>Replay</td></tr>
+              <tr><td><code>suppressed_backend_messages</code>, <code>synthesized</code></td><td>Exactly which bytes were removed or invented</td></tr>
+              <tr><td><code>also_matched</code></td><td>Lower-priority rules that also matched</td></tr>
+              <tr><td><code>bytes</code>, <code>streamed</code></td><td>Pooled or streamed path</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="metrics">Metrics</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Counter</th><th>Increments when</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>chaos.injected</code></td><td>An action is applied</td></tr>
+              <tr><td><code>chaos.refused</code></td><td>An action is refused by safe policy</td></tr>
+              <tr><td><code>chaos.degraded</code></td><td>A body action degrades to a delay</td></tr>
+              <tr><td><code>chaos.suppressed</code></td><td>A backend frame is hidden by a suppression window</td></tr>
+              <tr><td><code>chaos.delay_ms</code></td><td>Total injected delay (milliseconds)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="limits">Limits</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Limit</th><th>Value</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Rules per plan</td><td>1,000</td></tr>
+              <tr><td><code>delay_ms</code>, <code>stall_ms</code></td><td>60,000</td></tr>
+              <tr><td>Replace payload</td><td>1 MiB</td></tr>
+              <tr><td><code>duplicate.times</code></td><td>1 – 10</td></tr>
+              <tr><td>Decision log</td><td>4,096 (configurable)</td></tr>
+              <tr><td>Compiled regex</td><td>1 KiB source; bounded automaton</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="http">HTTP control plane <span class="badge badge-planned">planned · task 8</span></h2>
+        <p>
+          The core is a library. Task 8 adds authentication, validation
+          responses, atomic plan swaps, session listing, and the decision-log
+          read API. These are the intended endpoints:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>POST</code></td><td><code>/v1/rules</code></td><td>Validate, compile, and install a rule</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/rules</code></td><td>List the active plan</td></tr>
+              <tr><td><code>PATCH</code> / <code>DELETE</code></td><td><code>/v1/rules/{id}</code></td><td>Update or remove a rule</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/simulate</code></td><td>“Would this rule fire?” without touching traffic</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/rules/explain</code></td><td>What a rule will do before it is enabled</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/decisions?cursor=</code></td><td>Cursor-paginated decision log</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/sessions</code></td><td>Live sessions and their chaos state</td></tr>
+              <tr><td><code>DELETE</code></td><td><code>/v1/sessions/{id}</code></td><td>Terminate one session</td></tr>
+              <tr><td><code>GET</code></td><td><code>/metrics</code></td><td>Prometheus-style counters</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Validation failures will use the field paths above:
+          <code>{"status":422,"errors":[{"path":"match.probability","message":"..."}]}</code>.
+        </p>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>© <span data-year>2026</span> pgFault. MIT licensed.</span>
+        <div class="footer-links">
+          <a href="index.html">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgfault">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="assets/app.js"></script>
+  </body>
+</html>
