@@ -13,6 +13,7 @@ use crate::relay::suppression::SuppressionWindow;
 use crate::relay::teardown::TeardownExecutor;
 use crate::relay::writer::FrameWriter;
 use crate::relay::{decide_mode, EpochWatcher, ModePlan, PumpOutcome, SessionFilters};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
@@ -63,6 +64,7 @@ pub(crate) struct RelaySession {
     pub(crate) permit: Option<ConnPermit>,
 
     pub(crate) shutdown: ShutdownSignal,
+    admin_killed: Option<Arc<AtomicBool>>,
 }
 
 impl RelaySession {
@@ -120,6 +122,23 @@ impl RelaySession {
             suppression: SuppressionWindow::new(),
             counters: RelayCounters::new(Mode::Raw),
             permit: None,
+            admin_killed: None,
+        }
+    }
+
+    pub(crate) fn set_admin_killed(&mut self, flag: Arc<AtomicBool>) {
+        self.admin_killed = Some(flag);
+    }
+
+    fn shutdown_reason(&self) -> TeardownReason {
+        if self
+            .admin_killed
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            TeardownReason::AdminKill
+        } else {
+            TeardownReason::Unknown
         }
     }
 
@@ -301,7 +320,7 @@ pub(crate) async fn run_raw(session: &mut RelaySession) -> Result<RunOutcome, Re
     let backend = backend?;
 
     let reason = match (frontend, backend) {
-        (RawStop::Shutdown, _) | (_, RawStop::Shutdown) => TeardownReason::Unknown,
+        (RawStop::Shutdown, _) | (_, RawStop::Shutdown) => session.shutdown_reason(),
         (RawStop::Eof, RawStop::Eof) => TeardownReason::ClientEof,
     };
 
@@ -341,7 +360,7 @@ pub(crate) async fn run_framed(session: &mut RelaySession) -> Result<RunOutcome,
                 let _ = changed;
                 return Ok(RunOutcome::Done(RelayOutcome {
                     mode: Mode::Framed,
-                    reason: TeardownReason::Unknown,
+                    reason: session.shutdown_reason(),
                     counters: session.counters.snapshot(),
                 }))
             }
@@ -456,6 +475,15 @@ mod tests {
             test_relay_config(),
             test_pool(),
         )
+    }
+
+    #[test]
+    fn admin_kill_reason_is_distinct_from_a_plain_shutdown() {
+        let mut session = test_session();
+        assert_eq!(session.shutdown_reason(), TeardownReason::Unknown);
+
+        session.set_admin_killed(Arc::new(AtomicBool::new(true)));
+        assert_eq!(session.shutdown_reason(), TeardownReason::AdminKill);
     }
 
     #[test]

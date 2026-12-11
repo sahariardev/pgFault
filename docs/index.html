@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pgFault — protocol-safe PostgreSQL chaos</title>
+    <meta
+      name="description"
+      content="pgFault is a PostgreSQL proxy that injects latency, errors, dropped frames, and connection failures without desynchronising the client or the server."
+    />
+    <link rel="stylesheet" href="assets/style.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233ecf8e'/%3E%3Cpath d='M9 12c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v3c0 1.7-3.1 3-7 3s-7-1.3-7-3v-3z' fill='white'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#3ecf8e" />
+    <meta property="og:title" content="pgFault — protocol-safe PostgreSQL chaos" />
+    <meta
+      property="og:description"
+      content="Inject faults on purpose without breaking the PostgreSQL protocol."
+    />
+    <meta property="og:type" content="website" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="index.html" aria-label="pgFault home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 8c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3Zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v4c0 1.7-3.1 3-7 3s-7-1.3-7-3v-4Z"
+                fill="#ffffff"
+              />
+            </svg>
+          </span>
+          <span>pgFault</span>
+          <span class="brand-sub">v0.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="index.html" class="active">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault" class="nav-cta btn btn-primary btn-sm">GitHub</a>
+        </nav>
+
+        <button class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">
+          <span></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <aside class="sidebar" aria-label="On this page">
+        <p class="sidebar-title">Overview</p>
+        <a href="#why" class="active">Why pgFault</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="#model">How it works</a>
+        <a href="#safety">Safety</a>
+        <a href="#endpoints">API at a glance</a>
+
+        <p class="sidebar-title">Reference</p>
+        <a href="api.html">API reference</a>
+        <a href="api.html#rules">Rule schema</a>
+        <a href="api.html#actions">Actions</a>
+        <a href="api.html#errors">Errors</a>
+        <a href="cookbook.html">Cookbook</a>
+      </aside>
+
+      <div class="content content-wide">
+        <section class="hero" id="why">
+          <span class="eyebrow"><span class="dot"></span> Chaos for PostgreSQL</span>
+          <h1>Break the database on purpose. Keep the protocol sane.</h1>
+          <p class="lede">
+            pgFault is a PostgreSQL proxy that injects latency, errors, dropped
+            frames, and connection failures while keeping the client and server
+            state machines consistent. Point your app at it, add a rule, and find
+            out what happens before an incident does.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#quickstart">Quick start</a>
+            <a class="btn btn-ghost" href="api.html">Read the API</a>
+          </div>
+          <div class="hero-meta">
+            <span><span class="tick">✓</span> 10 actions</span>
+            <span><span class="tick">✓</span> safe / raw modes</span>
+            <span><span class="tick">✓</span> deterministic seeds</span>
+            <span><span class="tick">✓</span> decision log</span>
+          </div>
+
+          <div class="hero-grid">
+            <div class="code-card">
+              <div class="code-head">
+                <span><span class="dots"><span></span><span></span><span></span></span> add a rule</span>
+                <button class="copy-btn" type="button" data-copy>Copy</button>
+              </div>
+              <pre><code>curl -s -X POST localhost:6433/v1/rules \
+  -H "authorization: Bearer $PGFAULT_API_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{
+    "id": "two-failures",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "skip": 1,
+      "count": 2,
+      "seed": 42
+    },
+    "action": {
+      "type": "error_response",
+      "severity": "ERROR",
+      "sqlstate": "40001",
+      "message": "could not serialize access"
+    }
+  }'</code></pre>
+            </div>
+
+            <div class="code-card">
+              <div class="code-head">
+                <span><span class="dots"><span></span><span></span><span></span></span> what the client sees</span>
+                <button class="copy-btn" type="button" data-copy>Copy</button>
+              </div>
+              <pre><code>psql -h 127.0.0.1 -p 6432 -c 'select 1' \
+     -c 'select 2' -c 'select 3'
+
+ ?column?
+----------
+        1
+(1 row)
+
+ERROR:  could not serialize access
+ERROR:  could not serialize access
+
+<span class="c">-- the fourth statement succeeds; the session is usable</span></code></pre>
+            </div>
+          </div>
+        </section>
+
+        <div class="section-head" id="quickstart">
+          <h2>Quick start</h2>
+        </div>
+        <p>
+          pgFault listens for PostgreSQL clients on port 6432 and for the control
+          API on port 6433. The API needs a bearer token; put it in an environment
+          variable, never in the config file.
+        </p>
+
+        <div class="code-card">
+          <div class="code-head">
+            <span>pgfault.yaml</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code><span class="k">listen</span>:
+  <span class="k">frontend</span>: <span class="s">"127.0.0.1:6432"</span>
+
+<span class="k">backend</span>:
+  <span class="k">address</span>: <span class="s">"127.0.0.1:5432"</span>
+  <span class="k">tls</span>:
+    <span class="k">mode</span>: prefer
+
+<span class="k">control</span>:
+  <span class="k">bind</span>: <span class="s">"127.0.0.1:6433"</span>
+  <span class="k">token_env</span>: <span class="s">"PGFAULT_API_TOKEN"</span>
+
+<span class="k">limits</span>:
+  <span class="k">capture_query_text</span>: true   <span class="c"># needed for query_regex rules</span></code></pre>
+        </div>
+
+        <pre><code><span class="k">export</span> PGFAULT_API_TOKEN=<span class="s">"$(openssl rand -hex 24)"</span>
+<span class="k">cargo</span> run -p pgfault -- proxy --config pgfault.yaml
+
+<span class="c"># point any PostgreSQL client at 127.0.0.1:6432</span>
+psql -h 127.0.0.1 -p 6432 -U alice -d appdb</code></pre>
+
+        <p>
+          Then add a rule with <code>curl</code>, watch it fire, and ask the
+          decision log why. The full endpoint list is in the
+          <a href="api.html">API reference</a>.
+        </p>
+
+        <div class="section-head" id="model">
+          <h2>How it works</h2>
+        </div>
+        <div class="feature-grid">
+          <div class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="m4 5 6 6-6 6M14 19h6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h3>Match precisely</h3>
+            <p>
+              Direction, phase, message type, user, database, application name,
+              query text, transaction status, probability, and per-session budgets.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 3 5 6v5c0 4.4 3 8.4 7 10 4-1.6 7-5.6 7-10V6l-7-3Z" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="m9 12 2 2 4-4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h3>Act safely by default</h3>
+            <p>
+              A dropped query is rewritten into an error. A hidden response is
+              suppressed completely. An unsafe action is refused with a reason.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M4 7h16M4 12h10M4 17h7" stroke-linecap="round" />
+                <circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+            </div>
+            <h3>Reproduce exactly</h3>
+            <p>
+              A per-session seeded stream and a decision log turn "it failed once
+              in CI" into a test case with the same fault sequence.
+            </p>
+          </div>
+        </div>
+
+        <div class="section-head" id="safety">
+          <h2>Safety by default</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Action</th><th><code>safe</code></th><th><code>raw</code></th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>error_response</code> on a query</td><td>forward, suppress the real response, synthesize <code>E</code> + <code>Z</code></td><td>inject the error without suppression</td></tr>
+              <tr><td><code>drop</code> a frontend query</td><td>rewrite to <code>E</code> + <code>Z</code> (57014), do not forward</td><td>drop it; the client waits</td></tr>
+              <tr><td><code>drop</code> <code>Z</code> / <code>E</code> / <code>C</code></td><td>refused with a reason</td><td>applied</td></tr>
+              <tr><td><code>truncate</code></td><td>refused — a framing violation</td><td>applied</td></tr>
+              <tr><td><code>duplicate</code></td><td>only <code>N</code>, <code>A</code>, <code>D</code></td><td>any type</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout callout-warn">
+          <span class="icon" aria-hidden="true">!</span>
+          <p>
+            <strong>Injected errors do not undo work.</strong> Outside a
+            transaction the backend really executes the statement while the
+            client believes it failed. Use <code>txn_status: in_transaction</code>
+            for the safe rollback pattern, and verify data with a second
+            connection.
+          </p>
+        </div>
+
+        <div class="section-head" id="endpoints">
+          <h2>API at a glance</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>POST</code></td><td><code>/v1/rules</code></td><td>Add a rule</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/rules</code></td><td>List the active rules</td></tr>
+              <tr><td><code>PUT</code> / <code>DELETE</code></td><td><code>/v1/rules/{id}</code></td><td>Replace or remove a rule</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/simulate</code></td><td>Dry-run a rule against a message</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/decisions</code></td><td>Read the decision log</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/sessions</code></td><td>List live sessions</td></tr>
+              <tr><td><code>DELETE</code></td><td><code>/v1/sessions/{id}</code></td><td>Kill one session</td></tr>
+              <tr><td><code>GET</code></td><td><code>/metrics</code></td><td>Prometheus metrics</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p style="margin-top: 26px">
+          <a class="btn btn-primary" href="api.html">API reference</a>
+          <a class="btn btn-ghost" href="cookbook.html">Cookbook</a>
+        </p>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>© <span data-year>2026</span> pgFault. MIT licensed.</span>
+        <div class="footer-links">
+          <a href="index.html">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="assets/app.js"></script>
+  </body>
+</html>

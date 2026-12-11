@@ -13,7 +13,6 @@ use std::collections::HashMap;
 
 use common::fake_backend::FakeBackend;
 use common::*;
-use tokio::net::{TcpListener, TcpStream};
 use pgfault_core::proxy::auth::credentials::CredentialStore;
 use pgfault_core::proxy::auth::verifier::Verifier;
 use pgfault_core::proxy::backend::registry::Registry;
@@ -21,6 +20,7 @@ use pgfault_core::proxy::backend::session_key_secret::SessionKeySecret;
 use pgfault_core::proxy::backend::BackendKeyData;
 use pgfault_core::proxy::config::{BackendTlsMode, ChannelBindingMode, Config};
 use pgfault_core::proxy::conn_registry::ConnRegistry;
+use tokio::net::{TcpListener, TcpStream};
 
 fn secret_store(secret: &str) -> CredentialStore {
     CredentialStore::from_yaml(&format!(

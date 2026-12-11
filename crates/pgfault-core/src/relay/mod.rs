@@ -3,7 +3,7 @@
 mod budget;
 mod buffer;
 mod capture;
-mod classification;
+pub(crate) mod classification;
 mod config;
 mod counters;
 mod degrade;
@@ -12,7 +12,7 @@ mod engine;
 mod error;
 mod framed_pump;
 mod header;
-mod hook;
+pub(crate) mod hook;
 mod observe;
 mod pending;
 mod raw_pump;
@@ -24,13 +24,22 @@ mod teardown;
 mod writer;
 
 #[allow(unused_imports)]
+pub(crate) use reader::Frame;
+
+#[allow(unused_imports)]
 pub(crate) use config::{RelayConfig, RelayConfigError};
+#[allow(unused_imports)]
+pub(crate) use degrade::BodyAccess;
 #[allow(unused_imports)]
 pub(crate) use error::{RelayError, TeardownReason};
 #[allow(unused_imports)]
 pub(crate) use framed_pump::PumpOutcome;
 #[allow(unused_imports)]
 pub(crate) use sessions::{run, run_framed, run_raw, Mode, RelayOutcome, RelaySession, RunOutcome};
+#[allow(unused_imports)]
+pub(crate) use state::{CopyMode, TxnStatus};
+#[allow(unused_imports)]
+pub(crate) use suppression::{SuppressionAction, SuppressionWindow};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

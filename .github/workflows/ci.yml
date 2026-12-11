@@ -3,9 +3,8 @@ name: ci
 # Gates, in increasing cost. Everything here must be green on `master`; a red gate is
 # a release blocker, not a warning to be ignored later.
 #
-# TODO: add the E2E matrix job (docker compose, PostgreSQL 14 + 18, auth and
-# channel-binding matrix), the nightly performance gate, and the fuzz targets once
-# `tests/e2e/` and the benches exist.
+# The real-PostgreSQL matrix and the throughput gate are nightly/manual in
+# `.github/workflows/e2e.yml` because they need Docker and a database client.
 
 on:
   push:
@@ -63,6 +62,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: cargo test --workspace --all-features
+
+  mutation:
+    name: mutation check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: prove the suite detects regressions
+        run: python3 scripts/mutation_check.py
 
   msrv:
     name: msrv (1.75)

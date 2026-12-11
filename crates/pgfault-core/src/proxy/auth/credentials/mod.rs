@@ -19,7 +19,7 @@ mod store;
 pub use auth_query::AuthQuerySource;
 pub use auth_query::{AuthQueryConfig, DEFAULT_CACHE_TTL, NEGATIVE_CACHE_TTL};
 pub use cache::{LookupCache, DEFAULT_MAX_ENTRIES};
-pub use config::{AuthQueryFileConfig, CredentialsConfig, SourceKind, PgFaultConfig};
+pub use config::{AuthQueryFileConfig, CredentialsConfig, PgFaultConfig, SourceKind};
 pub use metrics::{CredentialMetrics, LookupResult};
 pub use report::ConfigError;
 pub use secret::{derive_verifier, prepare_password};

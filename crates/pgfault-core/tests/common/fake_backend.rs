@@ -9,12 +9,12 @@
 
 use super::*;
 use base64::engine::general_purpose::STANDARD as B64;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use tokio::sync::Notify;
 use pgfault_core::proxy::auth::verifier::{hmac_sha256, sha256, Verifier};
 use pgfault_core::proxy::backend::md5_response;
 use pgfault_core::proxy::tls::CertHash;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 const AUTH_OK: i32 = 0;
 const AUTH_CLEARTEXT: i32 = 3;

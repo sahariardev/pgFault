@@ -20,15 +20,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use rustls::{RootCertStore, ServerConfig};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
-use tokio_rustls::{TlsAcceptor, TlsConnector};
-use tracing::{Event, Subscriber};
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
-use tracing_subscriber::util::SubscriberInitExt;
 use pgfault_core::proxy::auth::verifier::{
     hmac_sha256, pbkdf2_sha256, sha256, ProviderError, Verifier, VerifierProvider,
 };
@@ -38,6 +29,15 @@ use pgfault_core::proxy::config::Config;
 use pgfault_core::proxy::conn::Conn;
 use pgfault_core::proxy::conn_registry::ConnRegistry;
 use pgfault_core::proxy::tls::FrontendTls;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::{RootCertStore, ServerConfig};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// (1234 << 16) | 5679 — the SSLRequest startup-message code.
 pub const SSL_REQUEST_CODE: u32 = 80877103;

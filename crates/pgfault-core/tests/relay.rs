@@ -3,9 +3,9 @@
 mod common;
 
 use common::*;
-use tokio::net::TcpStream;
 use pgfault_core::proxy::backend::registry::Registry;
 use pgfault_core::proxy::conn_registry::ConnRegistry;
+use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn simple_query_passthrough_reaches_the_backend_and_returns() {

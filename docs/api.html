@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>API reference — pgFault</title>
+    <meta
+      name="description"
+      content="pgFault HTTP API reference: authentication, rule schema, actions, safety modes, endpoints, errors, decisions, sessions, and metrics."
+    />
+    <link rel="stylesheet" href="assets/style.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233ecf8e'/%3E%3Cpath d='M9 12c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v3c0 1.7-3.1 3-7 3s-7-1.3-7-3v-3z' fill='white'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#3ecf8e" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="index.html" aria-label="pgFault home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 8c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3Zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v4c0 1.7-3.1 3-7 3s-7-1.3-7-3v-4Z"
+                fill="#ffffff"
+              />
+            </svg>
+          </span>
+          <span>pgFault</span>
+          <span class="brand-sub">v0.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="index.html">Overview</a>
+          <a href="api.html" class="active">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault" class="nav-cta btn btn-primary btn-sm">GitHub</a>
+        </nav>
+
+        <button class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">
+          <span></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <aside class="sidebar" aria-label="API sections">
+        <p class="sidebar-title">Start</p>
+        <a href="#overview" class="active">Overview</a>
+        <a href="#auth">Authentication</a>
+        <a href="#quickstart">Quick start</a>
+
+        <p class="sidebar-title">Rules</p>
+        <a href="#rules">Rule schema</a>
+        <a href="#match">Match fields</a>
+        <a href="#actions">Actions</a>
+        <a href="#modes">Safe vs raw</a>
+
+        <p class="sidebar-title">Endpoints</p>
+        <a href="#health">Health and version</a>
+        <a href="#rule-endpoints">Rule endpoints</a>
+        <a href="#simulate">Simulate</a>
+        <a href="#sessions">Sessions</a>
+        <a href="#decisions">Decisions</a>
+        <a href="#metrics">Metrics</a>
+        <a href="#config">Config</a>
+
+        <p class="sidebar-title">Reference</p>
+        <a href="#errors">Errors</a>
+        <a href="#decision-fields">Decision fields</a>
+        <a href="#limits">Limits</a>
+      </aside>
+
+      <div class="content">
+        <section id="overview">
+          <span class="eyebrow"><span class="dot"></span> HTTP API</span>
+          <h1>API reference</h1>
+          <p class="lede">
+            The control plane listens on <code>127.0.0.1:6433</code> by default.
+            It validates rules, swaps the active plan atomically, and reads live
+            sessions and decisions. It never touches the data path's sockets.
+          </p>
+          <div class="callout">
+            <span class="icon" aria-hidden="true">i</span>
+            <p>
+              Base URL: <code>http://127.0.0.1:6433</code>. All responses are
+              JSON unless noted. Every non-public endpoint requires a bearer
+              token.
+            </p>
+          </div>
+        </section>
+
+        <h2 id="auth">Authentication</h2>
+        <p>
+          Set <code>control.token_env</code> in the config (default
+          <code>PGFAULT_API_TOKEN</code>) and export the token before starting the
+          proxy. The token is compared in constant time and is never echoed.
+        </p>
+        <pre><code><span class="k">export</span> PGFAULT_API_TOKEN=<span class="s">"$(openssl rand -hex 24)"</span>
+curl -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+     http://127.0.0.1:6433/v1/rules</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Path</th><th>Auth</th></tr></thead>
+            <tbody>
+              <tr><td><code>/healthz</code>, <code>/readyz</code>, <code>/version</code>, <code>/metrics</code></td><td>public</td></tr>
+              <tr><td>Everything under <code>/v1/</code></td><td>bearer token</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout callout-warn">
+          <span class="icon" aria-hidden="true">!</span>
+          <p>
+            A non-loopback <code>control.bind</code> without a token refuses to
+            start. The API is plain HTTP in this release; bind it to loopback or
+            put a TLS reverse proxy in front of it.
+          </p>
+        </div>
+
+        <h2 id="quickstart">Quick start</h2>
+        <p>Start the proxy with the config from the overview, then add a rule:</p>
+        <pre><code>curl -s -X POST http://127.0.0.1:6433/v1/rules \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+  -H <span class="s">"content-type: application/json"</span> \
+  -d <span class="s">'{
+    "id": "slow-selects",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "query_regex": "(?i)^\\s*select"
+    },
+    "action": { "type": "delay", "delay_ms": 500, "jitter_ms": 50 }
+  }'</span></code></pre>
+        <pre><code>{<span class="k">"id"</span>:<span class="s">"slow-selects"</span>,<span class="k">"schema_version"</span>:<span class="n">1</span>,<span class="k">"enabled"</span>:<span class="n">true</span>,
+ <span class="k">"mode"</span>:<span class="s">"safe"</span>,<span class="k">"priority"</span>:<span class="n">0</span>,<span class="k">"match"</span>:{...},<span class="k">"action"</span>:{...}}</code></pre>
+        <p>
+          Query matching requires <code>limits.capture_query_text: true</code>.
+          Without it, a rule with <code>query_regex</code> can never match.
+        </p>
+
+        <h2 id="rules">Rule schema</h2>
+        <pre><code><span class="k">schema_version</span>: 1            <span class="c"># default; v1 only</span>
+<span class="k">id</span>: slow-selects            <span class="c"># required, unique, stable</span>
+<span class="k">enabled</span>: true                <span class="c"># default true</span>
+<span class="k">mode</span>: safe                   <span class="c"># safe (default) | raw</span>
+<span class="k">priority</span>: 100                 <span class="c"># higher wins; ties keep insertion order</span>
+<span class="k">match</span>:
+  <span class="k">direction</span>: frontend_to_backend   <span class="c"># required</span>
+  <span class="k">phase</span>: query                     <span class="c"># default any</span>
+  <span class="k">message_type</span>: [<span class="s">"Q"</span>, <span class="s">"P"</span>]         <span class="c"># empty = any</span>
+  <span class="k">user</span>: alice
+  <span class="k">database</span>: appdb
+  <span class="k">application_name</span>: psql
+  <span class="k">query_regex</span>: <span class="s">"(?i)^\\s*select"</span>
+  <span class="k">txn_status</span>: idle                 <span class="c"># any | idle | in_transaction | failed</span>
+  <span class="k">probability</span>: 1.0
+  <span class="k">skip</span>: 0
+  <span class="k">count</span>: 3                         <span class="c"># per session; absent = unlimited</span>
+  <span class="k">seed</span>: 42
+<span class="k">action</span>:
+  <span class="k">type</span>: delay
+  <span class="k">delay_ms</span>: 500
+  <span class="k">jitter_ms</span>: 50</code></pre>
+
+        <h2 id="match">Match fields</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>direction</code></td><td>enum</td><td><code>frontend_to_backend</code>, <code>backend_to_frontend</code>, <code>both</code>.</td></tr>
+              <tr><td><code>phase</code></td><td>enum</td><td><code>any</code>, <code>startup</code>, <code>auth</code>, <code>query</code>, <code>copy</code>, <code>ready</code>, <code>terminate</code>.</td></tr>
+              <tr><td><code>message_type</code></td><td>list</td><td>One-character protocol type bytes. Empty means any type.</td></tr>
+              <tr><td><code>user</code>, <code>database</code></td><td>string</td><td>Exact match from the startup packet.</td></tr>
+              <tr><td><code>application_name</code></td><td>string</td><td>Exact match; useful for isolating CI jobs.</td></tr>
+              <tr><td><code>query_regex</code></td><td>regex</td><td>Matched against captured <code>Q</code>/<code>P</code> text only.</td></tr>
+              <tr><td><code>txn_status</code></td><td>enum</td><td><code>any</code>, <code>idle</code>, <code>in_transaction</code>, <code>failed</code>.</td></tr>
+              <tr><td><code>probability</code></td><td>float</td><td><code>0.0 – 1.0</code>; one seeded draw per matched message.</td></tr>
+              <tr><td><code>skip</code></td><td>integer</td><td>Ignore the first N matches in the session.</td></tr>
+              <tr><td><code>count</code></td><td>integer</td><td>Maximum injections per session.</td></tr>
+              <tr><td><code>seed</code></td><td>u64</td><td>Reproducible per-session stream. Absent = entropy seed, recorded.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="actions">Actions</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Type</th><th>Parameters</th><th>Effect</th></tr></thead>
+            <tbody>
+              <tr><td><code>delay</code></td><td><code>delay_ms</code>, <code>jitter_ms</code></td><td>Sleep before forwarding.</td></tr>
+              <tr><td><code>stall</code></td><td><code>stall_ms</code></td><td>Forwarding delay; a true read-side stall needs the I/O owner.</td></tr>
+              <tr><td><code>drop</code></td><td>—</td><td>Do not forward. Safe mode rewrites a dropped query to an error + <code>Z</code>.</td></tr>
+              <tr><td><code>duplicate</code></td><td><code>times</code> (default <code>1</code>)</td><td>Write the frame <code>times + 1</code> times.</td></tr>
+              <tr><td><code>replace</code></td><td><code>payload_text</code> or <code>payload_hex</code></td><td>Substitute the body with a valid re-frame.</td></tr>
+              <tr><td><code>truncate</code></td><td><code>bytes</code></td><td>Declare the full length but emit fewer body bytes. Raw only.</td></tr>
+              <tr><td><code>error_response</code></td><td><code>severity</code>, <code>sqlstate</code>, <code>message</code></td><td>Forward the query, suppress the real response, synthesize <code>E</code> + <code>Z</code>.</td></tr>
+              <tr><td><code>notice</code></td><td><code>severity</code>, <code>sqlstate</code>, <code>message</code></td><td>Emit a <code>NoticeResponse</code>; the original is still forwarded.</td></tr>
+              <tr><td><code>tcp_reset</code></td><td>—</td><td>Close the session. The connection owner applies a true RST.</td></tr>
+              <tr><td><code>terminate</code></td><td><code>send_error_first</code></td><td>Close the session, optionally after a <code>FATAL</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="modes">Safe vs raw</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Situation</th><th><code>safe</code></th><th><code>raw</code></th></tr></thead>
+            <tbody>
+              <tr><td><code>drop</code> a frontend <code>Q</code>/<code>P</code></td><td><code>E</code> 57014 + <code>Z</code>, query not sent</td><td>drop; client hangs</td></tr>
+              <tr><td><code>drop</code> <code>Z</code>/<code>E</code>/<code>C</code></td><td>refused and logged</td><td>applied</td></tr>
+              <tr><td><code>duplicate</code> a query</td><td>refused and logged</td><td>applied</td></tr>
+              <tr><td><code>truncate</code></td><td>refused and logged</td><td>applied</td></tr>
+              <tr><td>body action on a streamed message</td><td>degraded to a delay</td><td>degraded to a delay</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="health">Health and version</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method</th><th>Path</th><th>Response</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET</code></td><td><code>/healthz</code></td><td><code>200 text/plain</code> — <code>ok</code></td></tr>
+              <tr><td><code>GET</code></td><td><code>/readyz</code></td><td><code>200 text/plain</code> — <code>ready</code></td></tr>
+              <tr><td><code>GET</code></td><td><code>/version</code></td><td>Name, version, current plan epoch</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="rule-endpoints">Rule endpoints</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method</th><th>Path</th><th>Success</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET</code></td><td><code>/v1/rules</code></td><td><code>200</code></td><td>Full rule objects.</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/rules</code></td><td><code>201</code></td><td><code>409</code> on a duplicate id.</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/rules/{id}</code></td><td><code>200</code></td><td><code>404</code> if unknown.</td></tr>
+              <tr><td><code>PUT</code></td><td><code>/v1/rules/{id}</code></td><td><code>200</code></td><td>Replace; never creates.</td></tr>
+              <tr><td><code>DELETE</code></td><td><code>/v1/rules/{id}</code></td><td><code>204</code></td><td>Idempotent.</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/rules/{id}/enable</code></td><td><code>200</code></td><td>Keep the rule, turn it on.</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/rules/{id}/disable</code></td><td><code>200</code></td><td>Keep the rule, turn it off.</td></tr>
+              <tr><td><code>DELETE</code></td><td><code>/v1/rules?confirm=yes</code></td><td><code>204</code></td><td>Without <code>confirm</code>: <code>400</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A successful mutation returns <code>x-pgfault-epoch</code>. The epoch
+          increases once per accepted plan; live sessions compare it on their next
+          message.
+        </p>
+
+        <h3>Replace and disable</h3>
+        <pre><code>curl -X PUT http://127.0.0.1:6433/v1/rules/slow-selects \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+  -H <span class="s">"content-type: application/json"</span> \
+  -d @slow-selects.json
+
+curl -X POST http://127.0.0.1:6433/v1/rules/slow-selects/disable \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span>
+
+curl -X DELETE http://127.0.0.1:6433/v1/rules/slow-selects \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span></code></pre>
+
+        <h2 id="simulate">Simulate</h2>
+        <p>
+          Dry-run one rule against one synthetic message. Nothing is installed and
+          no live session state is touched.
+        </p>
+        <pre><code>curl -s -X POST http://127.0.0.1:6433/v1/simulate \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+  -H <span class="s">"content-type: application/json"</span> \
+  -d <span class="s">'{
+    "rule": {
+      "id": "slow",
+      "match": { "direction": "frontend_to_backend", "phase": "query" },
+      "action": { "type": "delay", "delay_ms": 500 }
+    },
+    "message": {
+      "direction": "frontend_to_backend",
+      "type": "Q",
+      "phase": "query",
+      "query_text": "select 1"
+    }
+  }'</span></code></pre>
+        <pre><code>{
+  <span class="k">"matched"</span>: <span class="n">true</span>,
+  <span class="k">"mode"</span>: <span class="s">"safe"</span>,
+  <span class="k">"action"</span>: <span class="s">"delay"</span>,
+  <span class="k">"result"</span>: <span class="s">"injected"</span>,
+  <span class="k">"would_apply"</span>: <span class="s">"forward after 500 ms"</span>,
+  <span class="k">"seed"</span>: <span class="n">0</span>,
+  <span class="k">"draw"</span>: <span class="n">0.42</span>
+}</code></pre>
+        <p>
+          For a safe-mode refusal, <code>result</code> is <code>"refused"</code>
+          and <code>reason</code> explains which protocol rule blocked it.
+        </p>
+
+        <h2 id="sessions">Sessions</h2>
+        <pre><code>curl -s http://127.0.0.1:6433/v1/sessions \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span></code></pre>
+        <pre><code>[
+  {
+    <span class="k">"id"</span>: <span class="n">1</span>,
+    <span class="k">"user"</span>: <span class="s">"alice"</span>,
+    <span class="k">"database"</span>: <span class="s">"appdb"</span>,
+    <span class="k">"application_name"</span>: <span class="s">"psql"</span>,
+    <span class="k">"peer"</span>: <span class="s">"127.0.0.1:51234"</span>,
+    <span class="k">"backend"</span>: <span class="s">"127.0.0.1:5432"</span>,
+    <span class="k">"messages_in"</span>: <span class="n">42</span>,
+    <span class="k">"messages_out"</span>: <span class="n">981</span>,
+    <span class="k">"chaos_hits"</span>: <span class="n">3</span>,
+    <span class="k">"txn_status"</span>: <span class="s">"idle"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"mode"</span>: <span class="s">"framed"</span>,
+    <span class="k">"last_query"</span>: <span class="s">"select 1"</span>
+  }
+]</code></pre>
+        <p>
+          <code>last_query</code> is present only when
+          <code>limits.capture_query_text</code> is enabled. Kill a session with
+          <code>DELETE /v1/sessions/{id}</code>; the client receives a
+          <code>FATAL 57P01</code> and the session disappears from the list.
+        </p>
+
+        <h2 id="decisions">Decisions</h2>
+        <p>
+          The log is a bounded ring (default 4,096 entries). Use
+          <code>cursor</code> for pagination and filter by <code>rule</code>,
+          <code>session</code>, or <code>result</code>.
+        </p>
+        <pre><code>curl -s <span class="s">"http://127.0.0.1:6433/v1/decisions?rule=slow-selects&limit=1"</span> \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span></code></pre>
+        <pre><code>[
+  {
+    <span class="k">"id"</span>: <span class="n">17</span>,
+    <span class="k">"ts_ms"</span>: <span class="n">1760000000000</span>,
+    <span class="k">"session"</span>: <span class="n">1</span>,
+    <span class="k">"rule"</span>: <span class="s">"slow-selects"</span>,
+    <span class="k">"epoch"</span>: <span class="n">4</span>,
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"message_type"</span>: <span class="s">"Q"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"action"</span>: <span class="s">"delay"</span>,
+    <span class="k">"mode"</span>: <span class="s">"safe"</span>,
+    <span class="k">"result"</span>: <span class="s">"injected"</span>,
+    <span class="k">"seed"</span>: <span class="n">42</span>,
+    <span class="k">"draw"</span>: <span class="n">0.31</span>,
+    <span class="k">"hit_index"</span>: <span class="n">1</span>,
+    <span class="k">"suppressed_backend_messages"</span>: <span class="n">0</span>,
+    <span class="k">"synthesized"</span>: [],
+    <span class="k">"also_matched"</span>: [],
+    <span class="k">"bytes"</span>: <span class="n">12</span>,
+    <span class="k">"streamed"</span>: <span class="n">false</span>
+  }
+]</code></pre>
+
+        <h2 id="metrics">Metrics</h2>
+        <p><code>GET /metrics</code> is public and Prometheus-compatible.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>pgfault_plan_epoch</code></td><td>Current immutable plan epoch</td></tr>
+              <tr><td><code>pgfault_rules_total</code></td><td>Rules in the plan</td></tr>
+              <tr><td><code>pgfault_rules_enabled</code></td><td>Enabled rules</td></tr>
+              <tr><td><code>pgfault_sessions_active</code></td><td>Live proxy sessions</td></tr>
+              <tr><td><code>pgfault_chaos_injected_total</code></td><td>Applied actions</td></tr>
+              <tr><td><code>pgfault_chaos_refused_total</code></td><td>Safe-mode refusals</td></tr>
+              <tr><td><code>pgfault_chaos_degraded_total</code></td><td>Body actions degraded to a delay</td></tr>
+              <tr><td><code>pgfault_chaos_suppressed_total</code></td><td>Backend frames hidden by a suppression window</td></tr>
+              <tr><td><code>pgfault_chaos_delay_ms_total</code></td><td>Total injected delay</td></tr>
+              <tr><td><code>pgfault_api_requests_total</code></td><td>Authenticated API requests</td></tr>
+              <tr><td><code>pgfault_api_auth_failures_total</code></td><td>Rejected tokens</td></tr>
+              <tr><td><code>pgfault_api_rate_limited_total</code></td><td>Requests over the limit</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="config">Config</h2>
+        <p>
+          <code>GET /v1/config</code> returns the effective configuration with
+          secrets removed: listen/backend addresses, control settings (including
+          whether a token is configured), and safe limits. Passwords, stored
+          SCRAM secrets, and the token itself are never included.
+        </p>
+        <p>
+          <code>POST /v1/credentials/reload</code> reloads the credential source
+          all-or-nothing. It returns <code>200</code> on success and
+          <code>422</code> with the reload error otherwise.
+        </p>
+
+        <h2 id="errors">Errors</h2>
+        <p>
+          Every non-2xx response is a problem-details document:
+        </p>
+        <pre><code>{
+  <span class="k">"type"</span>: <span class="s">"https://pgfault.dev/problems/validation"</span>,
+  <span class="k">"title"</span>: <span class="s">"rule validation failed"</span>,
+  <span class="k">"status"</span>: <span class="n">422</span>,
+  <span class="k">"detail"</span>: <span class="s">"1 field error(s)"</span>,
+  <span class="k">"errors"</span>: [
+    { <span class="k">"path"</span>: <span class="s">"match.probability"</span>,
+      <span class="k">"message"</span>: <span class="s">"must be between 0.0 and 1.0"</span> }
+  ]
+}</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Status</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td><code>400</code></td><td>Malformed JSON, missing <code>confirm</code>, bad query parameter</td></tr>
+              <tr><td><code>401</code></td><td>Missing or invalid token</td></tr>
+              <tr><td><code>404</code></td><td>Unknown rule/session or path</td></tr>
+              <tr><td><code>409</code></td><td>Duplicate rule id</td></tr>
+              <tr><td><code>413</code></td><td>Body over <code>control.max_body_bytes</code></td></tr>
+              <tr><td><code>422</code></td><td>Rule validation failed, with field paths</td></tr>
+              <tr><td><code>429</code></td><td>Over <code>control.rate_limit_per_second</code></td></tr>
+              <tr><td><code>500</code></td><td>Internal error; no internals are leaked</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="decision-fields">Decision fields</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>rule</code>, <code>epoch</code></td><td>Which rule version fired</td></tr>
+              <tr><td><code>direction</code>, <code>message_type</code>, <code>phase</code></td><td>What was seen</td></tr>
+              <tr><td><code>action</code>, <code>mode</code>, <code>result</code></td><td><code>injected</code>, <code>refused</code>, or <code>degraded</code></td></tr>
+              <tr><td><code>seed</code>, <code>draw</code>, <code>hit_index</code></td><td>Replay</td></tr>
+              <tr><td><code>suppressed_backend_messages</code></td><td>Backend frames hidden for this query</td></tr>
+              <tr><td><code>synthesized</code></td><td>Frame types invented, e.g. <code>["E","Z"]</code></td></tr>
+              <tr><td><code>also_matched</code></td><td>Lower-priority rules that also matched</td></tr>
+              <tr><td><code>bytes</code>, <code>streamed</code></td><td>Frame size and body access</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="limits">Limits</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Limit</th><th>Default</th></tr></thead>
+            <tbody>
+              <tr><td>Rules per plan</td><td>1,000</td></tr>
+              <tr><td><code>delay_ms</code>, <code>stall_ms</code></td><td>60,000</td></tr>
+              <tr><td>Replace payload</td><td>1 MiB</td></tr>
+              <tr><td><code>duplicate.times</code></td><td>1 – 10</td></tr>
+              <tr><td>Request body</td><td>64 KiB</td></tr>
+              <tr><td>API rate</td><td>50 requests/second</td></tr>
+              <tr><td>Decision log</td><td>4,096 entries</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>© <span data-year>2026</span> pgFault. MIT licensed.</span>
+        <div class="footer-links">
+          <a href="index.html">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="assets/app.js"></script>
+  </body>
+</html>

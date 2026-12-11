@@ -13,9 +13,9 @@
 mod common;
 
 use common::*;
+use pgfault_core::proxy::config::Config;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use pgfault_core::proxy::config::Config;
 
 /// Server side of the happy path: accept, handle the SSLRequest (which replies
 /// 'S' and upgrades the socket to TLS), then read the real StartupMessage and

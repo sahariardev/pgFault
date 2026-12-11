@@ -1,0 +1,56 @@
+name: e2e
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  postgres:
+    name: real PostgreSQL 14 + 18
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Start databases
+        run: docker compose -f docker/compose.yaml up -d --wait
+
+      - name: Run E2E scenarios
+        env:
+          PGFAULT_E2E: "1"
+          PGFAULT_E2E_BACKEND: "127.0.0.1:55432"
+          PGFAULT_E2E_PG18: "127.0.0.1:55433"
+          PGFAULT_PERF: "1"
+        run: cargo test -p pgfault --test e2e -- --nocapture
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p target/e2e-upload
+          docker compose -f docker/compose.yaml ps > target/e2e-upload/compose-ps.txt || true
+          docker compose -f docker/compose.yaml logs > target/e2e-upload/postgres.log || true
+          cp -r target/e2e/* target/e2e-upload/ 2>/dev/null || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: target/e2e-upload
+          if-no-files-found: ignore
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker/compose.yaml down -v

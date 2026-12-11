@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cookbook — pgFault</title>
+    <meta
+      name="description"
+      content="pgFault recipes: latency, flaky retries, transaction failures, hangs, dropped rows, COPY failures, CI scoping, and replay."
+    />
+    <link rel="stylesheet" href="assets/style.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233ecf8e'/%3E%3Cpath d='M9 12c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v3c0 1.7-3.1 3-7 3s-7-1.3-7-3v-3z' fill='white'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#3ecf8e" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="index.html" aria-label="pgFault home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 8c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3Zm0 4c0 1.7 3.1 3 7 3s7-1.3 7-3v4c0 1.7-3.1 3-7 3s-7-1.3-7-3v-4Z"
+                fill="#ffffff"
+              />
+            </svg>
+          </span>
+          <span>pgFault</span>
+          <span class="brand-sub">v0.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="index.html">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html" class="active">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault" class="nav-cta btn btn-primary btn-sm">GitHub</a>
+        </nav>
+
+        <button class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">
+          <span></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <aside class="sidebar" aria-label="Recipes">
+        <p class="sidebar-title">Latency</p>
+        <a href="#slow-select" class="active">Slow every SELECT</a>
+        <a href="#jitter">Add jitter</a>
+
+        <p class="sidebar-title">Errors</p>
+        <a href="#two-failures">Fail the 2nd and 3rd</a>
+        <a href="#in-transaction">Fail inside a transaction</a>
+        <a href="#idle-only">Fail only when idle</a>
+        <a href="#commit-lie">Make COMMIT look failed</a>
+
+        <p class="sidebar-title">Connection</p>
+        <a href="#hang">Hang the client</a>
+        <a href="#copy">Kill during COPY</a>
+
+        <p class="sidebar-title">Results</p>
+        <a href="#row-mismatch">Drop one row</a>
+        <a href="#duplicate-notice">Duplicate a notice</a>
+
+        <p class="sidebar-title">Operations</p>
+        <a href="#ci-pin">Pin chaos to CI</a>
+        <a href="#replay">Replay a failure</a>
+      </aside>
+
+      <div class="content">
+        <section>
+          <span class="eyebrow"><span class="dot"></span> Cookbook</span>
+          <h1>Recipes</h1>
+          <p class="lede">
+            Each recipe is a complete API call, the client-visible outcome, and
+            the bug class it is meant to expose. Every rule defaults to
+            <code>safe</code>; raw-mode recipes are labelled.
+          </p>
+
+          <div class="callout callout-danger">
+            <span class="icon" aria-hidden="true">!</span>
+            <p>
+              <strong>Injected errors do not undo work.</strong> Outside a
+              transaction the backend executes the statement even when the client
+              sees an error. Use a transaction for the safe rollback pattern, and
+              verify data with a second connection.
+            </p>
+          </div>
+        </section>
+
+        <h2 id="slow-select">Slow every <code>SELECT</code></h2>
+        <p>
+          <strong>Goal:</strong> find endpoints that blow their latency budget.
+          <strong>Impact:</strong> exposes missing timeouts and synchronous calls
+          inside request handlers.
+        </p>
+        <pre><code>curl -s -X POST http://127.0.0.1:6433/v1/rules \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+  -H <span class="s">"content-type: application/json"</span> \
+  -d <span class="s">'{
+    "id": "slow-selects",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "query_regex": "(?i)^\\s*select"
+    },
+    "action": { "type": "delay", "delay_ms": 500, "jitter_ms": 50 }
+  }'</span></code></pre>
+        <p>
+          <strong>Client sees:</strong> the same rows, ~500–550 ms later.
+          Query matching requires <code>capture_query_text: true</code>.
+        </p>
+
+        <h2 id="jitter">Add jitter, not just a constant</h2>
+        <p>
+          <strong>Goal:</strong> break code that relies on fixed timing.
+          <strong>Impact:</strong> finds races and “sleep then retry” hacks.
+          Jitter is derived from the seeded draw, so it is still reproducible.
+        </p>
+        <pre><code><span class="k">"action"</span>: { <span class="k">"type"</span>: <span class="s">"delay"</span>, <span class="k">"delay_ms"</span>: <span class="n">500</span>, <span class="k">"jitter_ms"</span>: <span class="n">200</span> }</code></pre>
+
+        <h2 id="two-failures">Fail the second and third statement</h2>
+        <p>
+          <strong>Goal:</strong> exercise the retry loop exactly once.
+          <strong>Impact:</strong> a retry that swallows the error, retries a
+          non-idempotent write, or gives up too early shows up immediately.
+        </p>
+        <pre><code>curl -s -X POST http://127.0.0.1:6433/v1/rules \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span> \
+  -H <span class="s">"content-type: application/json"</span> \
+  -d <span class="s">'{
+    "id": "two-failures",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "skip": 1,
+      "count": 2,
+      "seed": 42
+    },
+    "action": {
+      "type": "error_response",
+      "severity": "ERROR",
+      "sqlstate": "40001",
+      "message": "could not serialize access due to concurrent update"
+    }
+  }'</span></code></pre>
+        <p>
+          <strong>Client sees:</strong> statement 1 succeeds, 2 and 3 fail with
+          40001, 4 succeeds. Safe mode suppresses the real response and
+          synthesizes <code>ReadyForQuery</code> with the right status byte.
+        </p>
+
+        <h2 id="in-transaction">Fail inside a transaction</h2>
+        <p>
+          <strong>Goal:</strong> test the <code>ROLLBACK</code> path. This is the
+          recommended safe pattern: the client rolls back, both state machines end
+          idle, and the work really is undone.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"fail-in-txn"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"txn_status"</span>: <span class="s">"in_transaction"</span>,
+    <span class="k">"query_regex"</span>: <span class="s">"(?i)^\\s*insert"</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: {
+    <span class="k">"type"</span>: <span class="s">"error_response"</span>,
+    <span class="k">"severity"</span>: <span class="s">"ERROR"</span>,
+    <span class="k">"sqlstate"</span>: <span class="s">"40001"</span>,
+    <span class="k">"message"</span>: <span class="s">"serialization failure"</span>
+  }
+}</code></pre>
+        <p>
+          <strong>Client sees:</strong> the error, then <code>ReadyForQuery</code>
+          with status <code>E</code>, so a real client sends <code>ROLLBACK</code>.
+          A follow-up statement works.
+        </p>
+
+        <h2 id="idle-only">Fail only when idle</h2>
+        <p>
+          <strong>Goal:</strong> keep chaos between transactions so it cannot
+          leave a half-committed session. <code>txn_status: idle</code> is the
+          safest default for error injection.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"idle-errors"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"txn_status"</span>: <span class="s">"idle"</span>,
+    <span class="k">"probability"</span>: <span class="n">0.1</span>,
+    <span class="k">"seed"</span>: <span class="n">9</span>
+  },
+  <span class="k">"action"</span>: {
+    <span class="k">"type"</span>: <span class="s">"error_response"</span>,
+    <span class="k">"severity"</span>: <span class="s">"ERROR"</span>,
+    <span class="k">"sqlstate"</span>: <span class="s">"08006"</span>,
+    <span class="k">"message"</span>: <span class="s">"connection failure"</span>
+  }
+}</code></pre>
+
+        <h2 id="commit-lie">Make <code>COMMIT</code> look failed</h2>
+        <p>
+          <strong>Goal:</strong> test duplicate-write and idempotency handling.
+          <strong>Impact:</strong> the client believes the commit failed while the
+          backend committed. This recipe is valuable <em>because</em> it lies.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"commit-lie"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"txn_status"</span>: <span class="s">"in_transaction"</span>,
+    <span class="k">"query_regex"</span>: <span class="s">"(?i)^\\s*commit"</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: {
+    <span class="k">"type"</span>: <span class="s">"error_response"</span>,
+    <span class="k">"severity"</span>: <span class="s">"ERROR"</span>,
+    <span class="k">"sqlstate"</span>: <span class="s">"40001"</span>,
+    <span class="k">"message"</span>: <span class="s">"serialization failure"</span>
+  }
+}</code></pre>
+        <div class="callout callout-warn">
+          <span class="icon" aria-hidden="true">!</span>
+          <p>
+            The proxy cannot undo the commit. Verify with a second connection;
+            do not use this recipe against shared data without a disposable
+            database.
+          </p>
+        </div>
+
+        <h2 id="hang">Hang the client on purpose <span class="badge badge-raw">raw</span></h2>
+        <p>
+          <strong>Goal:</strong> test timeout and cancel paths. In safe mode the
+          same rule becomes an error + <code>Z</code>, and the session survives;
+          raw mode is the deliberate escape hatch.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"swallow-third"</span>,
+  <span class="k">"mode"</span>: <span class="s">"raw"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"skip"</span>: <span class="n">2</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: { <span class="k">"type"</span>: <span class="s">"drop"</span> }
+}</code></pre>
+        <p><strong>Client sees:</strong> the third query never returns.</p>
+
+        <h2 id="copy">Kill a session during <code>COPY</code></h2>
+        <p>
+          <strong>Goal:</strong> test partial-import cleanup. COPY is the path
+          most likely to leave half-loaded data or a leaked transaction.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"reset-during-copy"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"copy"</span>,
+    <span class="k">"message_type"</span>: [<span class="s">"d"</span>],
+    <span class="k">"skip"</span>: <span class="n">100</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: { <span class="k">"type"</span>: <span class="s">"tcp_reset"</span> }
+}</code></pre>
+        <p>
+          <strong>Client sees:</strong> the connection is lost mid-copy. The
+          loader must clean up or retry idempotently.
+        </p>
+
+        <h2 id="row-mismatch">Drop one row</h2>
+        <p>
+          <strong>Goal:</strong> catch code that trusts the row stream and the
+          command tag inconsistently. A client that reads <code>SELECT 10</code>
+          from the tag while receiving 9 rows is exposed.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"lose-a-row"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"backend_to_frontend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"message_type"</span>: [<span class="s">"D"</span>],
+    <span class="k">"skip"</span>: <span class="n">4</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: { <span class="k">"type"</span>: <span class="s">"drop"</span> }
+}</code></pre>
+        <p>
+          <strong>Client sees:</strong> 9 rows and a tag that still says 10.
+          Safe mode allows dropping <code>D</code>; dropping <code>C</code>,
+          <code>Z</code>, or <code>E</code> is refused.
+        </p>
+
+        <h2 id="duplicate-notice">Duplicate a notice</h2>
+        <p>
+          <strong>Goal:</strong> check dedupe and logging assumptions. Notices are
+          asynchronous, so duplication is safe.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"twice"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"direction"</span>: <span class="s">"backend_to_frontend"</span>,
+    <span class="k">"message_type"</span>: [<span class="s">"N"</span>]
+  },
+  <span class="k">"action"</span>: { <span class="k">"type"</span>: <span class="s">"duplicate"</span>, <span class="k">"times"</span>: <span class="n">1</span> }
+}</code></pre>
+
+        <h2 id="ci-pin">Pin chaos to one CI job</h2>
+        <p>
+          <strong>Goal:</strong> run parallel CI jobs against one proxy without
+          cross-talk. Scope by <code>application_name</code>.
+        </p>
+        <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"ci-retry-path"</span>,
+  <span class="k">"match"</span>: {
+    <span class="k">"application_name"</span>: <span class="s">"ci-runner-1234"</span>,
+    <span class="k">"direction"</span>: <span class="s">"frontend_to_backend"</span>,
+    <span class="k">"phase"</span>: <span class="s">"query"</span>,
+    <span class="k">"count"</span>: <span class="n">1</span>,
+    <span class="k">"seed"</span>: <span class="n">1</span>
+  },
+  <span class="k">"action"</span>: {
+    <span class="k">"type"</span>: <span class="s">"error_response"</span>,
+    <span class="k">"severity"</span>: <span class="s">"ERROR"</span>,
+    <span class="k">"sqlstate"</span>: <span class="s">"40001"</span>,
+    <span class="k">"message"</span>: <span class="s">"ci injected"</span>
+  }
+}</code></pre>
+        <p>Delete the rule in an <code>always()</code> CI step.</p>
+
+        <h2 id="replay">Replay a failure</h2>
+        <p>
+          <strong>Goal:</strong> turn “it failed once” into a test case. The
+          decision log records the seed, draw, hit index, and synthesized frames.
+          Re-running the same rule and seed in a new session reproduces the same
+          sequence.
+        </p>
+        <pre><code>curl -s <span class="s">"http://127.0.0.1:6433/v1/decisions?rule=two-failures&limit=1"</span> \
+  -H <span class="s">"authorization: Bearer $PGFAULT_API_TOKEN"</span></code></pre>
+        <pre><code>{
+  <span class="k">"rule"</span>: <span class="s">"two-failures"</span>,
+  <span class="k">"seed"</span>: <span class="n">42</span>,
+  <span class="k">"draw"</span>: <span class="n">0.31</span>,
+  <span class="k">"hit_index"</span>: <span class="n">1</span>,
+  <span class="k">"result"</span>: <span class="s">"injected"</span>,
+  <span class="k">"suppressed_backend_messages"</span>: <span class="n">3</span>,
+  <span class="k">"synthesized"</span>: [<span class="s">"E"</span>, <span class="s">"Z"</span>]
+}</code></pre>
+        <div class="callout">
+          <span class="icon" aria-hidden="true">i</span>
+          <p>
+            A rule with no <code>seed</code> draws one per session and records
+            it, so even an unseeded run can be replayed after the fact.
+          </p>
+        </div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>© <span data-year>2026</span> pgFault. MIT licensed.</span>
+        <div class="footer-links">
+          <a href="index.html">Overview</a>
+          <a href="api.html">API</a>
+          <a href="cookbook.html">Cookbook</a>
+          <a href="https://github.com/sahariardev/pgFault">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="assets/app.js"></script>
+  </body>
+</html>

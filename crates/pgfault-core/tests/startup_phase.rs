@@ -7,11 +7,11 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use tokio::io::AsyncReadExt;
-use tokio::net::TcpStream;
 use pgfault_core::proxy::backend::registry::Registry;
 use pgfault_core::proxy::config::Config;
 use pgfault_core::proxy::conn_registry::ConnRegistry;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
 
 /// A `psql`-shaped client must receive `AuthenticationOk`, `ParameterStatus*`,
 /// `BackendKeyData`, and `ReadyForQuery('I')`, in that order.
