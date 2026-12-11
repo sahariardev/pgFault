@@ -438,6 +438,7 @@ pre {
   border-radius: var(--radius);
   padding: 18px 20px;
   overflow-x: auto;
+  max-width: 100%;
   font-size: 13px;
   line-height: 1.65;
   border: 1px solid #123326;
@@ -477,6 +478,7 @@ pre .n {
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
 }
 
 .code-head {
@@ -542,12 +544,13 @@ pre .n {
 .hero {
   position: relative;
   padding: 42px 0 26px;
+  overflow: hidden;
 }
 
 .hero::before {
   content: "";
   position: absolute;
-  inset: -40px -10% auto -10%;
+  inset: -40px 0 auto 0;
   height: 420px;
   background:
     radial-gradient(46% 52% at 22% 20%, rgba(62, 207, 142, 0.16), transparent 70%),
@@ -597,6 +600,13 @@ pre .n {
   gap: 18px;
   align-items: stretch;
   margin-top: 34px;
+  min-width: 0;
+}
+
+.hero-grid > *,
+.feature-grid > *,
+.flow > * {
+  min-width: 0;
 }
 
 /* ---------- cards ---------- */
