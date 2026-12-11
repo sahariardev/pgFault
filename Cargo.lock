@@ -870,6 +870,7 @@ dependencies = [
  "oid-registry",
  "pbkdf2",
  "rand 0.8.8",
+ "rand_chacha",
  "rcgen",
  "regex",
  "rustls",
