@@ -18,14 +18,39 @@ pub(crate) struct FrameContext<'a> {
     pub(crate) last_query: Option<&'a CapturedQuery>,
 }
 
+#[derive(Default)]
+pub(crate) struct ChaosAction {
+    /// Sleep before forwarding.
+    pub(crate) delay: Option<Duration>,
+    /// Forward the original frame to its destination.
+    pub(crate) forward: bool,
+    /// Number of times to forward the original (1 = once, 2 = duplicate once).
+    pub(crate) copies: u8,
+    /// Write only this many body bytes (raw-mode truncation).
+    pub(crate) truncate_to: Option<usize>,
+    /// Replacement frames written in the original direction.
+    pub(crate) to_target: Vec<Frame>,
+    /// Synthesized backend messages written to the client (frontend).
+    pub(crate) to_client: Vec<Frame>,
+    /// Close the session after the writes above.
+    pub(crate) terminate: bool,
+}
+
 #[allow(dead_code)]
 pub(crate) enum HookDecision {
     Pass,
-    Forward { delay: Option<Duration> },
-    Emit { frames: Vec<Frame> },
+    Forward {
+        delay: Option<Duration>,
+    },
+    Emit {
+        frames: Vec<Frame>,
+    },
     SuppressResponse,
     Drop,
     Terminate,
+    /// A compound chaos action (delay + forward + synthesize + truncate +
+    /// terminate) that the plain variants cannot express.
+    Chaos(ChaosAction),
 }
 
 pub(crate) trait RelayHooks: Send {

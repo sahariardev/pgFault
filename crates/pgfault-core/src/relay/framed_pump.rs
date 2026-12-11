@@ -121,9 +121,74 @@ impl RelaySession {
             HookDecision::Terminate => {
                 return Ok(PumpOutcome::Stop(TeardownReason::ChaosTerminate))
             }
+            HookDecision::Chaos(action) => {
+                if let Some(delay) = action.delay {
+                    tokio::time::sleep(delay).await;
+                }
+
+                if action.forward {
+                    let copies = action.copies.max(1);
+                    for _ in 0..copies {
+                        if let Some(limit) = action.truncate_to {
+                            self.write_frame_truncated(direction, &frame, limit, flush_now)
+                                .await?;
+                        } else {
+                            self.write_frame(direction, &frame, flush_now).await?;
+                        }
+                    }
+                }
+
+                for replacement in &action.to_target {
+                    self.write_frame(direction, replacement, flush_now).await?;
+                }
+                // Synthesized backend messages always go to the client, even
+                // when the rule matched a frontend frame.
+                for synthesized in &action.to_client {
+                    self.write_frame(Direction::BackendToFrontend, synthesized, true)
+                        .await?;
+                }
+
+                if action.terminate {
+                    return Ok(PumpOutcome::Stop(TeardownReason::ChaosTerminate));
+                }
+            }
         }
 
         Ok(PumpOutcome::Continue)
+    }
+
+    async fn write_frame_truncated(
+        &mut self,
+        direction: Direction,
+        frame: &Frame,
+        keep: usize,
+        flush_now: bool,
+    ) -> Result<(), RelayError> {
+        let written = match direction {
+            Direction::FrontendToBackend => {
+                let written = self
+                    .backend_writer
+                    .write_frame_truncated(&mut self.backend_write, frame, keep)
+                    .await?;
+                if flush_now {
+                    self.backend_writer.flush(&mut self.backend_write).await?;
+                }
+                written
+            }
+            Direction::BackendToFrontend => {
+                let written = self
+                    .frontend_writer
+                    .write_frame_truncated(&mut self.frontend_write, frame, keep)
+                    .await?;
+                if flush_now {
+                    self.frontend_writer.flush(&mut self.frontend_write).await?;
+                }
+                written
+            }
+        };
+
+        self.counters.observe_written(direction, written);
+        Ok(())
     }
 
     async fn write_frame(
@@ -227,7 +292,109 @@ impl RelaySession {
                     })
                 }
             }
+            HookDecision::Chaos(action) => {
+                if let Some(delay) = action.delay {
+                    tokio::time::sleep(delay).await;
+                }
+                if !action.to_target.is_empty() {
+                    return Err(RelayError::Protocol {
+                        code: "0A000",
+                        message: "cannot emit a replacement for a streamed body".to_owned(),
+                    });
+                }
+
+                if action.forward {
+                    if let Some(limit) = action.truncate_to {
+                        self.stream_truncated(direction, header, limit).await?;
+                    } else {
+                        self.stream_original(direction, header).await?;
+                    }
+                } else {
+                    self.drain_stream(direction, header.body_len).await?;
+                }
+
+                for synthesized in &action.to_client {
+                    self.write_frame(Direction::BackendToFrontend, synthesized, true)
+                        .await?;
+                }
+
+                if action.terminate {
+                    return Ok(PumpOutcome::Stop(TeardownReason::ChaosTerminate));
+                }
+                Ok(PumpOutcome::Continue)
+            }
         }
+    }
+
+    /// Raw-mode truncation for a streamed body: write the header with its full
+    /// declared length, emit only `keep` body bytes, and drain the rest so the
+    /// relay's own framing stays aligned.
+    async fn stream_truncated(
+        &mut self,
+        direction: Direction,
+        header: StreamHeader,
+        keep: usize,
+    ) -> Result<(), RelayError> {
+        match direction {
+            Direction::FrontendToBackend => {
+                self.backend_writer
+                    .write_header(&mut self.backend_write, &header)
+                    .await?;
+            }
+            Direction::BackendToFrontend => {
+                self.frontend_writer
+                    .write_header(&mut self.frontend_write, &header)
+                    .await?;
+            }
+        }
+
+        let limit = keep.min(header.body_len);
+        let mut remaining = header.body_len;
+        let mut written = 0usize;
+
+        while remaining > 0 {
+            let chunk = match direction {
+                Direction::FrontendToBackend => {
+                    self.frontend_reader
+                        .read_body_chunk(&mut self.frontend_read, remaining)
+                        .await?
+                }
+                Direction::BackendToFrontend => {
+                    self.backend_reader
+                        .read_body_chunk(&mut self.backend_read, remaining)
+                        .await?
+                }
+            };
+
+            if written < limit {
+                let take = (limit - written).min(chunk.len());
+                if take > 0 {
+                    match direction {
+                        Direction::FrontendToBackend => {
+                            self.backend_writer
+                                .write_body_chunk(&mut self.backend_write, &chunk[..take])
+                                .await?;
+                        }
+                        Direction::BackendToFrontend => {
+                            self.frontend_writer
+                                .write_body_chunk(&mut self.frontend_write, &chunk[..take])
+                                .await?;
+                        }
+                    }
+                    written += take;
+                }
+            }
+
+            remaining -= chunk.len();
+        }
+
+        match direction {
+            Direction::FrontendToBackend => self.frontend_reader.finish_stream(),
+            Direction::BackendToFrontend => self.backend_reader.finish_stream(),
+        }
+
+        self.counters.observe_written(direction, 5 + written);
+        Ok(())
     }
 
     async fn drain_stream(
@@ -764,5 +931,262 @@ mod tests {
             flushes.load(Ordering::Relaxed) > 0,
             "H must force an immediate writer flush"
         );
+    }
+
+    // ---- chaos hook integration -------------------------------------------
+
+    use crate::chaos::engine::ChaosEngine;
+    use crate::chaos::plan::Plan;
+    use crate::chaos::rule::Rule;
+    use crate::relay::SessionFilters;
+
+    fn chaos_engine(yaml: &str) -> Arc<ChaosEngine> {
+        let rule: Rule = serde_yaml::from_str(yaml).expect("rule must deserialize");
+        let plan = Plan::compile(vec![rule], 1).expect("plan must compile");
+        ChaosEngine::new(plan, 32)
+    }
+
+    fn install_chaos(h: &mut Harness, yaml: &str) {
+        let engine = chaos_engine(yaml);
+        h.session
+            .with_hooks(Box::new(engine.hooks(1, SessionFilters::default())));
+    }
+
+    async fn read_frame(stream: &mut DuplexStream) -> (u8, Vec<u8>) {
+        let mut header = [0u8; 5];
+        stream.read_exact(&mut header).await.expect("frame header");
+        let declared = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let mut body = vec![0u8; declared.saturating_sub(4)];
+        stream.read_exact(&mut body).await.expect("frame body");
+        (header[0], body)
+    }
+
+    #[tokio::test]
+    async fn chaos_delay_forwards_the_query() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: slow
+match: {direction: frontend_to_backend, phase: query}
+action: {type: delay, delay_ms: 5}
+"#,
+        );
+
+        let query = msg(b'Q', b"select 1\0");
+        h.client_write.write_all(&query).await.expect("query");
+        assert_eq!(
+            h.session.pump_one(F2B).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+
+        let mut got = vec![0u8; query.len()];
+        h.server_read.read_exact(&mut got).await.expect("forwarded");
+        assert_eq!(got, query);
+    }
+
+    #[tokio::test]
+    async fn chaos_safe_drop_replies_with_error_and_ready_without_forwarding() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: drop-it
+match: {direction: frontend_to_backend, phase: query}
+action: {type: drop}
+"#,
+        );
+
+        h.client_write
+            .write_all(&msg(b'Q', b"select 1\0"))
+            .await
+            .expect("query");
+        assert_eq!(
+            h.session.pump_one(F2B).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+
+        let (kind, body) = read_frame(&mut h.client_read).await;
+        assert_eq!(kind, b'E');
+        assert!(body.windows(5).any(|window| window == b"57014"));
+        let (kind, body) = read_frame(&mut h.client_read).await;
+        assert_eq!((kind, body.as_slice()), (b'Z', b"I".as_slice()));
+
+        let mut probe = [0u8; 1];
+        assert!(
+            timeout(Duration::from_millis(20), h.server_read.read(&mut probe))
+                .await
+                .is_err(),
+            "the dropped query must not reach the backend"
+        );
+    }
+
+    #[tokio::test]
+    async fn chaos_error_response_suppresses_the_real_response() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: fail
+match: {direction: frontend_to_backend, phase: query}
+action: {type: error_response, severity: ERROR, sqlstate: "40001", message: "boom"}
+"#,
+        );
+
+        let query = msg(b'Q', b"select 1\0");
+        h.client_write.write_all(&query).await.expect("query");
+        assert_eq!(
+            h.session.pump_one(F2B).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+
+        let mut forwarded = vec![0u8; query.len()];
+        h.server_read
+            .read_exact(&mut forwarded)
+            .await
+            .expect("backend still executes it");
+        assert_eq!(forwarded, query);
+
+        let (kind, body) = read_frame(&mut h.client_read).await;
+        assert_eq!(kind, b'E');
+        assert!(body.windows(5).any(|window| window == b"40001"));
+        let (kind, _) = read_frame(&mut h.client_read).await;
+        assert_eq!(kind, b'Z');
+
+        // The real response is hidden.
+        h.server_write
+            .write_all(&msg(b'D', b"row"))
+            .await
+            .expect("data row");
+        h.server_write
+            .write_all(&msg(b'Z', b"I"))
+            .await
+            .expect("ready");
+        for _ in 0..2 {
+            assert_eq!(
+                h.session.pump_one(B2F).await.expect("pump"),
+                PumpOutcome::Continue
+            );
+        }
+
+        let mut probe = [0u8; 1];
+        assert!(
+            timeout(Duration::from_millis(20), h.client_read.read(&mut probe))
+                .await
+                .is_err(),
+            "the suppressed response must not leak"
+        );
+
+        // The next query's response is forwarded normally.
+        h.server_write
+            .write_all(&msg(b'T', b"row"))
+            .await
+            .expect("next");
+        assert_eq!(
+            h.session.pump_one(B2F).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+        let (kind, _) = read_frame(&mut h.client_read).await;
+        assert_eq!(kind, b'T');
+    }
+
+    #[tokio::test]
+    async fn chaos_duplicate_writes_the_frame_twice() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: twice
+match: {direction: backend_to_frontend, message_type: ["N"]}
+action: {type: duplicate, times: 1}
+"#,
+        );
+
+        let notice = msg(b'N', b"note\0");
+        h.server_write.write_all(&notice).await.expect("notice");
+        assert_eq!(
+            h.session.pump_one(B2F).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+
+        for _ in 0..2 {
+            let (kind, body) = read_frame(&mut h.client_read).await;
+            assert_eq!((kind, body.as_slice()), (b'N', b"note\0".as_slice()));
+        }
+    }
+
+    #[tokio::test]
+    async fn chaos_raw_truncate_writes_a_short_body() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: cut
+mode: raw
+match: {direction: backend_to_frontend, message_type: ["D"]}
+action: {type: truncate, bytes: 4}
+"#,
+        );
+
+        h.server_write
+            .write_all(&msg(b'D', b"01234567"))
+            .await
+            .expect("data row");
+        assert_eq!(
+            h.session.pump_one(B2F).await.expect("pump"),
+            PumpOutcome::Continue
+        );
+
+        let mut header = [0u8; 5];
+        h.client_read
+            .read_exact(&mut header)
+            .await
+            .expect("truncated header");
+        assert_eq!(header[0], b'D');
+        // The header still declares 12 bytes (8 body + 4), but only 4 arrive.
+        assert_eq!(
+            u32::from_be_bytes([header[1], header[2], header[3], header[4]]),
+            12
+        );
+
+        let mut partial = [0u8; 4];
+        h.client_read
+            .read_exact(&mut partial)
+            .await
+            .expect("partial body");
+        assert_eq!(&partial, b"0123");
+
+        let mut probe = [0u8; 1];
+        assert!(
+            timeout(Duration::from_millis(20), h.client_read.read(&mut probe))
+                .await
+                .is_err(),
+            "the remaining bytes must never be written"
+        );
+    }
+
+    #[tokio::test]
+    async fn chaos_terminate_stops_the_session_after_an_error() {
+        let mut h = harness();
+        install_chaos(
+            &mut h,
+            r#"
+id: kill
+match: {direction: frontend_to_backend, phase: query}
+action: {type: terminate, send_error_first: true}
+"#,
+        );
+
+        h.client_write
+            .write_all(&msg(b'Q', b"select 1\0"))
+            .await
+            .expect("query");
+        assert_eq!(
+            h.session.pump_one(F2B).await.expect("pump"),
+            PumpOutcome::Stop(TeardownReason::ChaosTerminate)
+        );
+
+        let (kind, _) = read_frame(&mut h.client_read).await;
+        assert_eq!(kind, b'E');
     }
 }
