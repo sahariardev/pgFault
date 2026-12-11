@@ -29,13 +29,13 @@ pub(crate) use reader::Frame;
 #[allow(unused_imports)]
 pub(crate) use config::{RelayConfig, RelayConfigError};
 #[allow(unused_imports)]
+pub(crate) use degrade::BodyAccess;
+#[allow(unused_imports)]
 pub(crate) use error::{RelayError, TeardownReason};
 #[allow(unused_imports)]
 pub(crate) use framed_pump::PumpOutcome;
 #[allow(unused_imports)]
 pub(crate) use sessions::{run, run_framed, run_raw, Mode, RelayOutcome, RelaySession, RunOutcome};
-#[allow(unused_imports)]
-pub(crate) use degrade::BodyAccess;
 #[allow(unused_imports)]
 pub(crate) use state::{CopyMode, TxnStatus};
 #[allow(unused_imports)]

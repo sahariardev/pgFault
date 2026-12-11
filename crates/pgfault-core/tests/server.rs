@@ -6,10 +6,10 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use tokio::net::{TcpListener, TcpStream};
 use pgfault_core::proxy::auth::credentials::CredentialStore;
 use pgfault_core::proxy::config::Config;
 use pgfault_core::proxy::server::{serve, ServerConfig, ServerState};
+use tokio::net::{TcpListener, TcpStream};
 
 #[tokio::test]
 async fn a_full_server_answers_53300_instead_of_refusing() {

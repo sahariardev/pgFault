@@ -195,9 +195,7 @@ impl<V: VerifierProvider> Conn<V> {
             .map_err(|error| Box::new(error) as InternalError)
     }
 
-    async fn take_frontend_io(
-        &mut self,
-    ) -> Result<(PrefixedReader, ConnWrite), InternalError> {
+    async fn take_frontend_io(&mut self) -> Result<(PrefixedReader, ConnWrite), InternalError> {
         let reader = std::mem::replace(&mut self.buffer_reader, BufReader::new(ConnRead::Empty));
         let buffered = reader.buffer().to_vec();
         let inner = reader.into_inner();

@@ -7,11 +7,11 @@ use std::net::SocketAddr;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use common::*;
+use pgfault_core::proxy::auth::credentials::CredentialStore;
+use pgfault_core::proxy::auth::verifier::{Verifier, VerifierProvider};
 use tempfile::tempdir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
-use pgfault_core::proxy::auth::credentials::CredentialStore;
-use pgfault_core::proxy::auth::verifier::{Verifier, VerifierProvider};
 
 /// Spawn a server that accepts one connection, pretends the startup message
 /// already supplied `user`, and runs the authentication exchange.
