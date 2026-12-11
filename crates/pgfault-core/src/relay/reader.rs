@@ -9,12 +9,43 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 pub(crate) enum FrameBody {
     Empty,
     Pooled(PooledBytes),
+    /// A body synthesized by the chaos engine (error/notice/replacement).
+    Owned(Vec<u8>),
 }
 
 #[allow(dead_code)]
 pub(crate) struct Frame {
     pub(crate) header: FrameHeader,
     pub(crate) body: FrameBody,
+}
+
+impl Frame {
+    /// Build a frame whose body is owned by the caller. Used by the chaos
+    /// engine for synthesized `ErrorResponse`/`NoticeResponse`/`ReadyForQuery`
+    /// and replacement frames.
+    #[must_use]
+    pub(crate) fn owned(type_byte: u8, body: Vec<u8>) -> Self {
+        Self {
+            header: FrameHeader {
+                type_byte,
+                body_len: body.len(),
+            },
+            body: if body.is_empty() {
+                FrameBody::Empty
+            } else {
+                FrameBody::Owned(body)
+            },
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn body_slice(&self) -> &[u8] {
+        match &self.body {
+            FrameBody::Empty => &[],
+            FrameBody::Pooled(bytes) => bytes.as_slice(),
+            FrameBody::Owned(bytes) => bytes.as_slice(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -322,6 +353,7 @@ mod tests {
         match &frame.body {
             FrameBody::Empty => Vec::new(),
             FrameBody::Pooled(b) => b.as_slice().to_vec(),
+            FrameBody::Owned(b) => b.clone(),
         }
     }
 

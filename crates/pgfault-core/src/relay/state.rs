@@ -129,6 +129,7 @@ fn body_bytes(frame: &Frame) -> &[u8] {
     match &frame.body {
         FrameBody::Empty => &[],
         FrameBody::Pooled(b) => b.as_slice(),
+        FrameBody::Owned(b) => b.as_slice(),
     }
 }
 

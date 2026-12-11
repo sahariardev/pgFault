@@ -69,6 +69,7 @@ fn encode_frame(frame: &Frame) -> Vec<u8> {
     match &frame.body {
         FrameBody::Empty => {}
         FrameBody::Pooled(bytes) => out.extend_from_slice(bytes.as_slice()),
+        FrameBody::Owned(bytes) => out.extend_from_slice(bytes),
     }
     out
 }

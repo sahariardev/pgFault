@@ -49,10 +49,42 @@ impl FrameWriter {
                     .await
                     .map_err(RelayError::Io)?;
             }
+            FrameBody::Owned(body) => {
+                writer.write_all(body).await.map_err(RelayError::Io)?;
+            }
             // Zero-body frames are exactly five bytes: type + length(4).
             FrameBody::Empty => {}
         }
         Ok(())
+    }
+
+    /// Write a frame that claims its full declared length but emits only
+    /// `keep` body bytes. This is the raw-mode `truncate` fault: the peer will
+    /// wait for bytes that never arrive. Returns the number of bytes written.
+    #[allow(dead_code)]
+    pub(crate) async fn write_frame_truncated<W: AsyncWrite + Unpin>(
+        &mut self,
+        writer: &mut W,
+        frame: &Frame,
+        keep: usize,
+    ) -> Result<usize, RelayError> {
+        let declared_len = (frame.header.body_len as u32).saturating_add(4);
+        let mut header = [0u8; 5];
+        header[0] = frame.header.type_byte;
+        header[1..5].copy_from_slice(&declared_len.to_be_bytes());
+
+        writer.write_all(&header).await.map_err(RelayError::Io)?;
+
+        let body = frame.body_slice();
+        let keep = keep.min(body.len());
+        if keep > 0 {
+            writer
+                .write_all(&body[..keep])
+                .await
+                .map_err(RelayError::Io)?;
+        }
+
+        Ok(5 + keep)
     }
 
     #[allow(dead_code)]
