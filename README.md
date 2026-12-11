@@ -2,25 +2,21 @@
 
 **Chaos for PostgreSQL that keeps both ends of the wire sane.**
 
-pgFault is a PostgreSQL proxy that injects faults on purpose — latency, errors,
-dropped frames, terminated sessions — while keeping the client and the server
-protocol state machines consistent. It is built for the question every team asks
-too late: *what does our application do when the database misbehaves?*
-
-> Status: the chaos core (task 7) is implemented and tested. The HTTP control
-> plane (task 8) is the next milestone; the library API below is the surface it
-> will drive.
+pgFault is a PostgreSQL proxy that injects latency, errors, dropped frames, and
+connection failures on purpose — while keeping the client and the server
+protocol state machines consistent. Point your application at the proxy, add a
+rule over HTTP, and find out what happens before an incident does.
 
 ---
 
-## Why it exists
+## Why pgFault
 
 Most "database chaos" tools drop bytes and hope. A dropped response hangs the
 client; a fake error makes the client believe a transaction failed while the
 server committed it. pgFault treats the protocol as a contract:
 
 - **Match precisely** — direction, phase, message type, user, database,
-  application name, query text, transaction status, probability, budgets.
+  application name, query text, transaction status, probability, and budgets.
 - **Act safely by default** — `safe` mode rewrites or refuses an action that
   would desynchronise the session; `raw` is the deliberate escape hatch.
 - **Reproduce exactly** — a per-session seeded RNG and a decision log turn
@@ -31,76 +27,116 @@ server committed it. pgFault treats the protocol as a contract:
 ## Quick start
 
 ```bash
-# build and run the core tests
-cargo test -p pgfault-core --lib
-
-# lint
-cargo clippy -p pgfault-core --all-targets
+cargo run -p pgfault -- proxy --config pgfault.yaml
 ```
-
-A rule is plain YAML/JSON:
 
 ```yaml
-id: two-failures
-match:
-  direction: frontend_to_backend
-  phase: query
-  skip: 1          # let the first statement through
-  count: 2         # inject twice, per session
-  seed: 42         # reproducible
-action:
-  type: error_response
-  severity: ERROR
-  sqlstate: "40001"
-  message: "could not serialize access due to concurrent update"
+# pgfault.yaml
+listen:
+  frontend: "127.0.0.1:6432"
+backend:
+  address: "127.0.0.1:5432"
+  tls:
+    mode: prefer
+control:
+  bind: "127.0.0.1:6433"
+  token_env: "PGFAULT_API_TOKEN"
+limits:
+  capture_query_text: true   # needed for query_regex rules
 ```
 
-The second and third statements fail with a serialization error; the fourth
-succeeds, and the client's retry path has been exercised with the exact error
-class it is supposed to handle.
+```bash
+export PGFAULT_API_TOKEN="$(openssl rand -hex 24)"
+
+# point any PostgreSQL client at 127.0.0.1:6432
+psql -h 127.0.0.1 -p 6432 -U alice -d appdb
+```
+
+Add a rule:
+
+```bash
+curl -s -X POST http://127.0.0.1:6433/v1/rules \
+  -H "authorization: Bearer $PGFAULT_API_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{
+    "id": "two-failures",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "skip": 1,
+      "count": 2,
+      "seed": 42
+    },
+    "action": {
+      "type": "error_response",
+      "severity": "ERROR",
+      "sqlstate": "40001",
+      "message": "could not serialize access"
+    }
+  }'
+```
+
+The second and third statements of a session fail with a serialization error;
+the fourth succeeds, and the client's retry path has been exercised with the
+exact error class it is supposed to handle.
 
 ---
 
-## What is implemented
+## API
 
-| Area | Status |
-|---|---|
-| Rule model, defaults, `deny_unknown_fields`, schema version | ✅ |
-| Field-path validation and plan-level checks (unique ids, limits) | ✅ |
-| Compiled matcher (regex compiled once, cheap filter order) | ✅ |
-| Immutable priority plan, first structural match wins | ✅ |
-| Per-session `skip`/`count` budgets and seeded ChaCha8 draws | ✅ |
-| Actions: delay, stall, drop, duplicate, replace, truncate, error, notice, terminate, tcp_reset | ✅ |
-| Safe/raw policy with explicit Inject/Refuse/Degrade outcomes | ✅ |
-| Suppression window, synthesized `ErrorResponse` + `ReadyForQuery` | ✅ |
-| Decision log (bounded ring, cursor pagination) | ✅ |
-| Metrics (atomic counters) | ✅ |
-| Action descriptor registry | ✅ |
-| `ArcSwap` plan swap + epoch notification | ✅ |
-| HTTP control plane (task 8) | ⏳ next |
-| Semantic matchers/mutations (task 16) | ⏳ later |
+The control plane listens on `127.0.0.1:6433` by default and requires a bearer
+token for everything under `/v1/`.
 
-Known limits at this layer:
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/rules` | Add a rule |
+| `GET` | `/v1/rules` | List the active rules |
+| `PUT` / `DELETE` | `/v1/rules/{id}` | Replace or remove a rule |
+| `POST` | `/v1/rules/{id}/enable` / `disable` | Toggle a rule |
+| `POST` | `/v1/simulate` | Dry-run a rule against a message |
+| `GET` | `/v1/decisions` | Cursor-paginated decision log |
+| `GET` | `/v1/sessions` | Live sessions and counters |
+| `DELETE` | `/v1/sessions/{id}` | Kill one session (`57P01`) |
+| `GET` | `/metrics` | Prometheus metrics |
+| `GET` | `/v1/config` | Effective config, secrets redacted |
 
-- `stall` is applied as a forwarding delay; a true read-side stall needs the
-  I/O owner.
-- `tcp_reset` closes the session; a real RST (`SO_LINGER 0`) belongs to the
-  connection owner in task 8/9.
-- Query-text matching requires query capture to be enabled, and sees the
-  captured (possibly truncated) prefix.
+Full request/response documentation and the rule schema:
+**[docs/api.html](docs/api.html)**.
 
 ---
 
 ## Documentation
 
-- **Site:** [`docs/index.html`](docs/index.html) — GitHub Pages ready.
-- **API reference:** [`docs/api.html`](docs/api.html) — rule schema, safety
-  matrix, Rust library API, decision log.
+- **Overview and quick start:** [`docs/index.html`](docs/index.html)
+- **API reference:** [`docs/api.html`](docs/api.html)
 - **Cookbook:** [`docs/cookbook.html`](docs/cookbook.html) — retries, timeouts,
-  row mismatches, RST vs FIN, COPY, CI scoping.
+  row mismatches, RST vs FIN, COPY, CI scoping, replay.
 
-To publish on GitHub Pages, point **Settings → Pages → Source** at the `docs/`
-folder on the default branch. No build step is required.
+The site is static HTML/CSS with no build step. To publish it, point
+**Settings → Pages → Source** at the `docs/` folder on the default branch
+(`.nojekyll` is included).
+
+---
+
+## Safety model
+
+`mode: safe` (the default) is the important part:
+
+- Dropping a frontend query becomes `ErrorResponse` + `ReadyForQuery`; the
+  session stays usable.
+- `error_response` forwards the query, suppresses the real response, and
+  synthesizes a `ReadyForQuery` with the client's transaction status.
+- Dropping `Z`/`E`/`C`, truncating, or duplicating stateful frames is refused
+  and recorded in the decision log.
+- Body actions on streamed messages degrade to a delay.
+- Injecting inside a failed transaction is refused.
+
+`mode: raw` applies the action literally, including the desynchronisation. Use it
+when the fault *is* the test.
+
+Injected errors do not undo backend work. Outside a transaction the statement
+really executes while the client sees an error; use `txn_status: in_transaction`
+for the safe rollback pattern.
 
 ---
 
@@ -108,8 +144,10 @@ folder on the default branch. No build step is required.
 
 ```
 crates/
-  pgfault-core/          # proxy, relay, chaos engine
+  pgfault-core/          # proxy, relay, chaos engine, control plane
     src/chaos/           # rule, plan, session, action, hook, log, metrics
+    src/control.rs       # HTTP API
+    src/session.rs       # live session registry
     src/relay/           # framed relay, hooks, suppression, teardown
   pgfault/               # binary entry point
 docs/                    # static GitHub Pages site
@@ -117,17 +155,16 @@ docs/                    # static GitHub Pages site
 
 ---
 
-## Design rules
+## Development
 
-1. Rules are configuration; session state is not shared.
-2. The hot path never parses. Regexes and type sets are compiled at plan build.
-3. At most one action applies per message; the first structural match wins.
-4. A refusal is logged with a reason. Nothing is a silent no-op.
-5. Counters are keyed by rule content, so an unrelated plan swap does not reset
-   a live session's budget.
+```bash
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+```
 
 ---
 
 ## License
 
-MIT. See `Cargo.toml` for the workspace metadata.
+MIT.

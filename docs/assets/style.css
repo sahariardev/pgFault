@@ -598,7 +598,7 @@ pre .n {
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
   gap: 18px;
-  align-items: stretch;
+  align-items: start;
   margin-top: 34px;
   min-width: 0;
 }
