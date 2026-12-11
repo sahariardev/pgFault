@@ -20,3 +20,8 @@ zeroize = "1.8"
 [features]
 # Forward the optional live-catalog credential source to the core crate.
 auth-query = ["pgfault-core/auth-query"]
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-postgres = { workspace = true }
