@@ -24,6 +24,7 @@ pub(crate) const MAX_REGEX_BYTES: usize = 1024;
 pub(crate) const MAX_USER_LEN: usize = 63;
 pub(crate) const MAX_DATABASE_LEN: usize = 63;
 pub(crate) const MAX_APPLICATION_NAME_LEN: usize = 64;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 const REGEX_DFA_SIZE_LIMIT: usize = 1 << 20;
@@ -125,6 +126,10 @@ impl TxnStatusSpec {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
+    /// Schema version. v1 is the only version this engine accepts; the field
+    /// exists now so task 16 can add v2 without a breaking wire change.
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub id: RuleId,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -333,6 +338,12 @@ impl Rule {
     }
 
     fn validate_into(&self, v: &mut Validator) {
+        if self.schema_version != SCHEMA_VERSION {
+            v.fail(
+                "schema_version",
+                format!("only schema version {SCHEMA_VERSION} is supported"),
+            );
+        }
         validate_id(&self.id, "id", v);
 
         if !(-MAX_PRIORITY..=MAX_PRIORITY).contains(&self.priority) {
@@ -358,10 +369,12 @@ impl Rule {
             ),
             None => None,
         };
+        let fingerprint = rule_fingerprint(&self);
 
         Ok(CompiledRule {
             rule: self,
             query_regex,
+            fingerprint,
         })
     }
 }
@@ -527,6 +540,10 @@ pub(crate) fn validate_plan(rules: &[Rule]) -> Result<(), RuleError> {
 pub(crate) struct CompiledRule {
     rule: Rule,
     query_regex: Option<Regex>,
+    /// Content fingerprint, used by the session to keep budgets attached to the
+    /// rule *as it was written*. An unrelated plan swap must not reset budgets;
+    /// editing a rule's content must.
+    fingerprint: u64,
 }
 
 impl CompiledRule {
@@ -558,6 +575,13 @@ impl CompiledRule {
     #[must_use]
     pub(crate) fn action(&self) -> &ActionSpec {
         &self.rule.action
+    }
+
+    /// Stable for the lifetime of the process; changes when any rule field
+    /// changes. Used as part of the per-session budget key.
+    #[must_use]
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     #[must_use]
@@ -619,6 +643,14 @@ fn compile_regex(source: &str) -> Result<Regex, regex::Error> {
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
         .build()
+}
+
+fn rule_fingerprint(rule: &Rule) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    format!("{rule:?}").hash(&mut hasher);
+    hasher.finish()
 }
 
 fn validate_id(id: &str, path: &str, v: &mut Validator) {
@@ -736,6 +768,10 @@ fn validate_message(message: &str, path: &str, v: &mut Validator) {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_schema_version() -> u32 {
+    SCHEMA_VERSION
 }
 
 fn default_probability() -> f64 {
@@ -1178,6 +1214,52 @@ action: {type: replace, payload_hex: "abc"}
         .compile()
         .unwrap_err();
         assert!(error.fields().contains(&"action.payload_hex".to_string()));
+    }
+
+    #[test]
+    fn schema_version_defaults_to_one_and_other_versions_are_rejected() {
+        let rule = parse(
+            r#"
+id: r
+match: {direction: frontend_to_backend}
+action: {type: drop}
+"#,
+        );
+        assert_eq!(rule.schema_version, SCHEMA_VERSION);
+        assert!(rule.compile().is_ok());
+
+        let error = parse(
+            r#"
+schema_version: 2
+id: r
+match: {direction: frontend_to_backend}
+action: {type: drop}
+"#,
+        )
+        .compile()
+        .unwrap_err();
+        assert!(error.fields().contains(&"schema_version".to_string()));
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_changes_with_content() {
+        let base = r#"
+id: r
+match: {direction: frontend_to_backend}
+action: {type: delay, delay_ms: 10}
+"#;
+        let same = compile(base);
+        let again = compile(base);
+        assert_eq!(same.fingerprint(), again.fingerprint());
+
+        let edited = compile(
+            r#"
+id: r
+match: {direction: frontend_to_backend}
+action: {type: delay, delay_ms: 20}
+"#,
+        );
+        assert_ne!(same.fingerprint(), edited.fingerprint());
     }
 
     #[test]
