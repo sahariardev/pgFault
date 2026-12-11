@@ -3,7 +3,7 @@
 mod budget;
 mod buffer;
 mod capture;
-mod classification;
+pub(crate) mod classification;
 mod config;
 mod counters;
 mod degrade;
@@ -31,6 +31,8 @@ pub(crate) use error::{RelayError, TeardownReason};
 pub(crate) use framed_pump::PumpOutcome;
 #[allow(unused_imports)]
 pub(crate) use sessions::{run, run_framed, run_raw, Mode, RelayOutcome, RelaySession, RunOutcome};
+#[allow(unused_imports)]
+pub(crate) use state::TxnStatus;
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
