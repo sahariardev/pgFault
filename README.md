@@ -91,6 +91,15 @@ The image is published as
 Hub. Tags follow the release (`0.1.0`, `0.1`, `latest`); the image is built for
 `linux/amd64` and includes the optional `auth-query` feature.
 
+```bash
+docker pull sahariardev/pgfault:latest
+```
+
+### Start with Docker Compose
+
+The shortest path is a Compose file with a throwaway PostgreSQL. The proxy
+listens on `6432`, and the HTTP control plane listens on `6433`:
+
 ```yaml
 # docker-compose.yaml
 services:
@@ -99,11 +108,17 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   pgfault:
     image: sahariardev/pgfault:latest
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     environment:
       PGFAULT_BACKEND: postgres:5432
       PGFAULT_USER: postgres
@@ -112,20 +127,93 @@ services:
     ports:
       - "6432:6432"   # PostgreSQL frontend
       - "6433:6433"   # HTTP control plane
+    volumes:
+      - pgfault-data:/var/lib/pgfault
+
+volumes:
+  pgfault-data:
 ```
 
 ```bash
 docker compose up -d
-psql "postgresql://postgres:postgres@127.0.0.1:6432/postgres"
+docker compose logs -f pgfault
+```
 
-curl -s -H "authorization: Bearer change-me" \
+Connect through the proxy, not to PostgreSQL directly:
+
+```bash
+psql "postgresql://postgres:postgres@127.0.0.1:6432/postgres"
+```
+
+The `pgfault-data` volume keeps the generated config and credentials across
+container restarts; rules themselves are held in memory and start empty.
+
+### Use an existing PostgreSQL
+
+If PostgreSQL is already running on the Docker host, map
+`host.docker.internal` to the host (automatic on Docker Desktop) and point
+`PGFAULT_BACKEND` at it:
+
+```bash
+docker run -d --name pgfault \
+  --add-host=host.docker.internal:host-gateway \
+  -p 6432:6432 -p 6433:6433 \
+  -e PGFAULT_BACKEND=host.docker.internal:5432 \
+  -e PGFAULT_USER=postgres \
+  -e PGFAULT_PASSWORD=postgres \
+  -e PGFAULT_API_TOKEN="$(openssl rand -hex 24)" \
+  -v pgfault-data:/var/lib/pgfault \
+  sahariardev/pgfault:latest
+```
+
+For a PostgreSQL container, put both containers on the same Docker network and
+use the database's service name as the backend, for example
+`PGFAULT_BACKEND=postgres:5432`. `PGFAULT_USER` and `PGFAULT_PASSWORD` must be
+credentials the backend accepts; that user is the one clients use to log in to
+the proxy.
+
+```bash
+docker logs -f pgfault
+```
+
+### Verify and inject a fault
+
+```bash
+curl -s -H "authorization: Bearer $PGFAULT_API_TOKEN" \
   http://127.0.0.1:6433/v1/rules
 ```
 
-The entrypoint generates `/var/lib/pgfault/pgfault.yaml` and a `0600`
-`users.yaml` on first start from the environment variables below. The
-plaintext `PGFAULT_PASSWORD` stays in that file because the proxy needs it to
-answer the backend's SCRAM challenge.
+Add a rule that fails one query per session:
+
+```bash
+curl -s -X POST http://127.0.0.1:6433/v1/rules \
+  -H "authorization: Bearer $PGFAULT_API_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{
+    "id": "fail-next",
+    "match": {
+      "direction": "frontend_to_backend",
+      "phase": "query",
+      "count": 1,
+      "seed": 7
+    },
+    "action": {
+      "type": "error_response",
+      "severity": "ERROR",
+      "sqlstate": "40001",
+      "message": "could not serialize access"
+    }
+  }'
+```
+
+Then run statements in one `psql` session to see `skip`/`count` behaviour, or
+use the longer `two-failures` example from the [Quick start](#quick-start). A
+rule is matched per session, so budget counters do not leak between clients.
+
+### Configuration and credentials
+
+On first start the entrypoint generates `/var/lib/pgfault/pgfault.yaml` and a
+`0600` `users.yaml` from these variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -135,10 +223,43 @@ answer the backend's SCRAM challenge.
 | `PGFAULT_BACKEND_TLS_MODE` | `prefer` | `disable`, `prefer`, `require`, `verify-full` |
 | `PGFAULT_API_TOKEN` | — | Bearer token; required when the control plane is not loopback |
 | `PGFAULT_USER` / `PGFAULT_PASSWORD` | — | One frontend user, written to `users.yaml` |
-| `PGFAULT_USERS_FILE` | `/var/lib/pgfault/users.yaml` | Credential file to use instead |
-| `PGFAULT_CONFIG` | `/var/lib/pgfault/pgfault.yaml` | Config file to use instead |
+| `PGFAULT_USERS_FILE` | generated `users.yaml` | Mounted credential file to use instead |
+| `PGFAULT_CONFIG` | generated `pgfault.yaml` | Mounted config file to use instead |
+| `PGFAULT_DATA_DIR` | `/var/lib/pgfault` | Writable directory for generated files |
+| `PGFAULT_CAPTURE_QUERY_TEXT` | `true` | Required for `query_regex` rules |
 
-Mount a complete config to skip generation entirely:
+The plaintext `PGFAULT_PASSWORD` stays in the generated `users.yaml` because the
+proxy needs it to answer the backend's SCRAM or MD5 challenge. The file is mode
+`0600`, but prefer a mounted credential file when the password must not appear
+in the environment.
+
+To skip generation entirely, mount a complete config and credential file at the
+paths the entrypoint scans automatically:
+
+```yaml
+# pgfault.yaml
+listen:
+  frontend: "0.0.0.0:6432"
+backend:
+  address: "postgres:5432"
+  tls:
+    mode: prefer
+control:
+  bind: "0.0.0.0:6433"
+  token_env: "PGFAULT_API_TOKEN"
+limits:
+  capture_query_text: true
+credentials:
+  source: file
+  file: "/etc/pgfault/users.yaml"
+```
+
+```yaml
+# users.yaml
+users:
+  - name: postgres
+    password: postgres
+```
 
 ```bash
 docker run --rm -p 6432:6432 -p 6433:6433 \
@@ -148,12 +269,31 @@ docker run --rm -p 6432:6432 -p 6433:6433 \
   sahariardev/pgfault:latest
 ```
 
-To keep the backend verifier out of the container, mount a `users.yaml` whose
-`scram_secret` matches `pg_authid.rolpassword` (salt reuse), or configure
-`credentials.source: auth_query` in your own config. The control plane refuses
-to start on a non-loopback address without `PGFAULT_API_TOKEN`.
+For a SCRAM-only deployment, replace `password:` with a `scram_secret:` copied
+from `pg_authid.rolpassword` (salt reuse), or set
+`credentials.source: auth_query` and let the proxy read the verifier from the
+live catalog. The image is compiled with the `auth-query` feature for this
+reason. The `auth_query` block takes a lookup `host`, `port`, `user`,
+`password_env`, `database`, and a query returning `(usename, passwd)` for the
+single `$1` parameter.
 
-`RUST_LOG` controls verbosity, for example `RUST_LOG=pgfault_core=debug`.
+The control plane refuses to start on a non-loopback address without
+`PGFAULT_API_TOKEN`. To run without the control plane, set
+`control.enabled: false` in a mounted config. `RUST_LOG` controls verbosity,
+for example `RUST_LOG=pgfault_core=debug`.
+
+### Stop and reset
+
+```bash
+docker compose down          # stop, keep generated config and credentials
+docker compose down -v       # also delete the pgfault-data volume
+```
+
+Rules and decision history live in memory and reset when the proxy restarts.
+Generated config and credentials survive only if `/var/lib/pgfault` is on a
+volume or bind mount.
+
+### Build and publish
 
 Build the image yourself with:
 
