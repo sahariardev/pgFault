@@ -1,5 +1,7 @@
 # pgFault
 
+[![Docker Hub](https://img.shields.io/docker/v/sahariardev/pgfault?label=docker%20hub&logo=docker&sort=semver)](https://hub.docker.com/r/sahariardev/pgfault)
+
 **Chaos for PostgreSQL that keeps both ends of the wire sane.**
 
 pgFault is a PostgreSQL proxy that injects latency, errors, dropped frames, and
@@ -82,6 +84,95 @@ exact error class it is supposed to handle.
 
 ---
 
+## Docker
+
+The image is published as
+[`sahariardev/pgfault`](https://hub.docker.com/r/sahariardev/pgfault) on Docker
+Hub. Tags follow the release (`0.1.0`, `0.1`, `latest`); the image is built for
+`linux/amd64` and includes the optional `auth-query` feature.
+
+```yaml
+# docker-compose.yaml
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+
+  pgfault:
+    image: sahariardev/pgfault:latest
+    depends_on:
+      - postgres
+    environment:
+      PGFAULT_BACKEND: postgres:5432
+      PGFAULT_USER: postgres
+      PGFAULT_PASSWORD: postgres
+      PGFAULT_API_TOKEN: change-me
+    ports:
+      - "6432:6432"   # PostgreSQL frontend
+      - "6433:6433"   # HTTP control plane
+```
+
+```bash
+docker compose up -d
+psql "postgresql://postgres:postgres@127.0.0.1:6432/postgres"
+
+curl -s -H "authorization: Bearer change-me" \
+  http://127.0.0.1:6433/v1/rules
+```
+
+The entrypoint generates `/var/lib/pgfault/pgfault.yaml` and a `0600`
+`users.yaml` on first start from the environment variables below. The
+plaintext `PGFAULT_PASSWORD` stays in that file because the proxy needs it to
+answer the backend's SCRAM challenge.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PGFAULT_BACKEND` | `postgres:5432` | PostgreSQL backend `host:port` |
+| `PGFAULT_FRONTEND` | `0.0.0.0:6432` | Frontend listen address |
+| `PGFAULT_CONTROL_BIND` | `0.0.0.0:6433` | Control-plane listen address |
+| `PGFAULT_BACKEND_TLS_MODE` | `prefer` | `disable`, `prefer`, `require`, `verify-full` |
+| `PGFAULT_API_TOKEN` | — | Bearer token; required when the control plane is not loopback |
+| `PGFAULT_USER` / `PGFAULT_PASSWORD` | — | One frontend user, written to `users.yaml` |
+| `PGFAULT_USERS_FILE` | `/var/lib/pgfault/users.yaml` | Credential file to use instead |
+| `PGFAULT_CONFIG` | `/var/lib/pgfault/pgfault.yaml` | Config file to use instead |
+
+Mount a complete config to skip generation entirely:
+
+```bash
+docker run --rm -p 6432:6432 -p 6433:6433 \
+  -e PGFAULT_API_TOKEN=change-me \
+  -v "$PWD/pgfault.yaml:/etc/pgfault/pgfault.yaml:ro" \
+  -v "$PWD/users.yaml:/etc/pgfault/users.yaml:ro" \
+  sahariardev/pgfault:latest
+```
+
+To keep the backend verifier out of the container, mount a `users.yaml` whose
+`scram_secret` matches `pg_authid.rolpassword` (salt reuse), or configure
+`credentials.source: auth_query` in your own config. The control plane refuses
+to start on a non-loopback address without `PGFAULT_API_TOKEN`.
+
+`RUST_LOG` controls verbosity, for example `RUST_LOG=pgfault_core=debug`.
+
+Build the image yourself with:
+
+```bash
+docker build \
+  -t sahariardev/pgfault:0.1.0 \
+  -t sahariardev/pgfault:0.1 \
+  -t sahariardev/pgfault:latest .
+docker push sahariardev/pgfault:0.1.0
+docker push sahariardev/pgfault:0.1
+docker push sahariardev/pgfault:latest
+```
+
+Tagged pushes publish automatically from
+[`.github/workflows/docker.yml`](.github/workflows/docker.yml) using the
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets.
+
+---
+
 ## API
 
 The control plane listens on `127.0.0.1:6433` by default and requires a bearer
@@ -150,6 +241,10 @@ crates/
     src/session.rs       # live session registry
     src/relay/           # framed relay, hooks, suppression, teardown
   pgfault/               # binary entry point
+docker/
+  entrypoint.sh          # container config/credential bootstrap
+  compose.yaml           # PostgreSQL 14 + 18 for the E2E suite
+Dockerfile               # multi-stage release image
 docs/                    # static GitHub Pages site
 ```
 

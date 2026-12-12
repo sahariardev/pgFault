@@ -1,0 +1,13 @@
+target
+.git
+.github
+.idea
+.zed
+.cargo
+.claude
+docs
+scripts
+docker/compose.yaml
+docker/init
+**/*.md
+!README.md
