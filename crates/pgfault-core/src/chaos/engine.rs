@@ -1,10 +1,10 @@
 //! The live chaos engine: one immutable plan behind `ArcSwap`, an epoch
 //! notification, the shared decision log, and the shared metrics.
 //!
-//! Task 8 owns the HTTP surface; this is the in-process object it will drive.
+//! The HTTP control plane drives this in-process object.
 //! Sessions hold a [`ChaosHooks`](crate::chaos::hook::ChaosHooks) created here.
 
-#![allow(dead_code)] // task 7 scaffolding: wired to the control plane in task 8
+#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

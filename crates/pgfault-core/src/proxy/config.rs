@@ -19,7 +19,7 @@ pub struct Config {
     pub control: ControlConfig,
 }
 
-/// HTTP control plane (task 8). It is off the data path: mutations validate,
+/// HTTP control plane. It is off the data path: mutations validate,
 /// compile, and swap an immutable plan; reads snapshot the registry/log.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ControlConfig {

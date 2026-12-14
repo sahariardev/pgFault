@@ -1,7 +1,7 @@
 use crate::relay::classification::{Direction, MessageInfo, MessageKind};
 
 #[derive(Debug)]
-#[allow(dead_code, reason = "read by the hook context added in 6.20")]
+#[allow(dead_code, reason = "read by the hook context")]
 pub(crate) struct CapturedQuery {
     pub(crate) text: String,
     pub(crate) truncated: bool,
@@ -23,7 +23,7 @@ impl QueryCapture {
         }
     }
 
-    #[allow(dead_code, reason = "consumed by the hook context added in 6.20")]
+    #[allow(dead_code, reason = "consumed by the hook context")]
     pub(crate) fn last(&self) -> Option<&CapturedQuery> {
         self.last.as_ref()
     }

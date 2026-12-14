@@ -127,7 +127,7 @@ impl TxnStatusSpec {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
     /// Schema version. v1 is the only version this engine accepts; the field
-    /// exists now so task 16 can add v2 without a breaking wire change.
+    /// allows future versions without a breaking wire change.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub id: RuleId,
@@ -630,11 +630,7 @@ impl CompiledRule {
             }
         }
 
-        if !matcher.txn_status.matches(meta.txn_status) {
-            return false;
-        }
-
-        true
+        matcher.txn_status.matches(meta.txn_status)
     }
 }
 

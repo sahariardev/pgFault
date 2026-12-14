@@ -11,7 +11,7 @@
 //! The planner does not perform I/O; the relay hook converts the plan into a
 //! `HookDecision`.
 
-#![allow(dead_code)] // task 7 scaffolding: consumed by the relay hook
+#![allow(dead_code)]
 
 use std::time::Duration;
 
@@ -107,8 +107,8 @@ pub(crate) fn plan_action(
         }
 
         // A true stall stops reading from the peer. At hook level we can only
-        // delay forwarding; this preserves the client-visible timing and is
-        // documented as an approximation.
+        // delay forwarding; this preserves the client-visible timing as an
+        // approximation.
         ActionSpec::Stall { stall_ms } => {
             let mut plan = PlannedAction::forwarded();
             plan.delay = Some(Duration::from_millis(*stall_ms));
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn dropping_ready_or_error_is_refused_in_safe_mode() {
-        for type_byte in [b'Z', b'E', b'C'] {
+        for type_byte in *b"ZEC" {
             let plan = plan_action(
                 ChaosMode::Safe,
                 &ActionSpec::Drop,

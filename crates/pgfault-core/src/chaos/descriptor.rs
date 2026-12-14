@@ -1,11 +1,10 @@
 //! Action descriptor registry.
 //!
-//! The control plane (task 8) and `explain` (task 16) must validate and document
-//! every rule kind without hardcoding a list in the API. This table is that
-//! list: one entry per action the engine understands, with its parameters and
-//! safety class.
+//! The control plane and `explain` must describe every rule kind without
+//! hardcoding a list in the API. This table is that list: one entry per action
+//! the engine understands, with its parameters and safety class.
 
-#![allow(dead_code)] // task 7 scaffolding: consumed by the control plane in task 8
+#![allow(dead_code)]
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ActionDescriptor {

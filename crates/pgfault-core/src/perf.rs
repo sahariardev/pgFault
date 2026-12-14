@@ -1,8 +1,7 @@
 //! Performance budgets and the comparison rule used by the gates.
 //!
 //! Numbers live here so a regression names a budget instead of an unexplained
-//! slowdown. The microbenchmark in `chaos::plan` enforces the match budget; the
-//! operator-facing method and caveats are in `PERFORMANCE.md`.
+//! slowdown. The microbenchmark in `chaos::plan` enforces the match budget.
 
 #![allow(dead_code)] // the remaining budgets are consumed by the nightly harness
 
@@ -10,7 +9,7 @@
 pub(crate) const CHAOS_MATCH_SINGLE_US: f64 = 1.0;
 
 /// Per-message chaos match budget for a plan with twenty rules. Matching is
-/// linear in rules, so this is the documented 3x allowance.
+/// linear in rules, so this allows 3x the single-rule budget.
 pub(crate) const CHAOS_MATCH_TWENTY_US: f64 = 3.0;
 
 /// Default noise tolerance applied before a measured value is called a

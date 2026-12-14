@@ -58,7 +58,7 @@ mod tests {
         let mut window = SuppressionWindow::new();
         window.arm();
 
-        for kind in [b'T', b'D', b'N', b'C', b'Z'] {
+        for kind in *b"TDNCZ" {
             assert_eq!(
                 window.observe_backend(&backend(kind)),
                 SuppressionAction::Drop
@@ -103,7 +103,7 @@ mod tests {
     fn frontend_messages_are_not_suppression_input() {
         let mut window = SuppressionWindow::new();
         window.arm();
-        // The API is backend-only; this test documents the boundary.
+        // The API is backend-only; this test verifies the boundary.
         let info = classify(FrontendToBackend, b'Q');
         assert_eq!(window.observe_backend(&info), SuppressionAction::Drop);
         assert!(window.is_armed());

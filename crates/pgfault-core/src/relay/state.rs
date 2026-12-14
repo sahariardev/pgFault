@@ -264,8 +264,7 @@ mod tests {
 
     #[test]
     fn observe_updates_pending_queries_and_query_capture() {
-        // 6.12 integration proof: the state object now carries the 6.9/6.10
-        // trackers, so a normal `Q` -> `Z` round updates both.
+        // A normal `Q` -> `Z` round updates both trackers.
         let config = crate::proxy::config::Config::default();
         let relay = RelayConfig::from_config(&config).expect("default config");
         let mut s = SessionState::with_config(&relay);

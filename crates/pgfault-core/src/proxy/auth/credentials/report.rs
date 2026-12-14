@@ -59,7 +59,7 @@ impl fmt::Display for ConfigError {
         write!(
             f,
             "{} credentials configuration error(s)",
-            &self.entries.len()
+            self.entries.len()
         )?;
 
         for entry in &self.entries {

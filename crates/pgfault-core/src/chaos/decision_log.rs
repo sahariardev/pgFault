@@ -6,7 +6,7 @@
 //! The log is intentionally a ring buffer: chaos is high-volume and an unbounded
 //! log would become the outage.
 
-#![allow(dead_code)] // task 7 scaffolding: exposed by the control plane in task 8
+#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -45,8 +45,8 @@ impl DecisionResult {
     }
 }
 
-/// One decision. Field names are the contract the control plane and task 16
-/// build on; keep them stable.
+/// One decision. Field names are part of the control plane API; keep them
+/// stable.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct DecisionEntry {
     pub id: u64,

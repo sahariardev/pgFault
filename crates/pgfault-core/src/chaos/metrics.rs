@@ -1,10 +1,10 @@
 //! Cheap atomic counters for the chaos path.
 //!
-//! These are the numbers task 10 exports as metrics. They are deliberately
-//! separate from the decision log: the log answers "why this message?", the
-//! counters answer "how often, and how expensive?".
+//! These counters are exported as metrics. They are deliberately separate from
+//! the decision log: the log answers "why this message?", the counters answer
+//! "how often, and how expensive?".
 
-#![allow(dead_code)] // task 7 scaffolding: exported by task 10
+#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

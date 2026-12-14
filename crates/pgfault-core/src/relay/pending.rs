@@ -26,12 +26,12 @@ impl PendingQueries {
         }
     }
 
-    #[allow(dead_code, reason = "consumed by suppression windows in 6.22")]
+    #[allow(dead_code, reason = "used by suppression window accounting")]
     pub(crate) fn pending(&self) -> u32 {
         self.count
     }
 
-    #[allow(dead_code, reason = "consumed by suppression windows in 6.22")]
+    #[allow(dead_code, reason = "used by suppression window accounting")]
     pub(crate) fn has_pending(&self) -> bool {
         self.count > 0
     }
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn pipelined_extended_work_increments_per_message() {
         let mut p = PendingQueries::new();
-        for kind_byte in [b'P', b'B', b'D', b'E', b'S'] {
+        for kind_byte in *b"PBDES" {
             p.observe_frontend(frontend(kind_byte));
         }
         assert_eq!(p.pending(), 5);

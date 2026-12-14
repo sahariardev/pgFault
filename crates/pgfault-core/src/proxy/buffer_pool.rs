@@ -10,7 +10,7 @@
 //! * **Sizes are rounded up.** A body of any length is served by the smallest bucket
 //!   that fits, but the caller only ever sees the bytes it asked for.
 //! * **Contents are not zeroed.** A returned buffer keeps its allocation; the next
-//!   renter is expected to write the bytes it reads (see the `SAFETY` notes below).
+//!   renter is expected to write the bytes it reads.
 
 use bytes::BytesMut;
 use std::mem;
@@ -203,8 +203,7 @@ impl MultiBufferPool {
         // SAFETY: `requested_size <= bucket.capacity`, and every buffer in the bucket
         // either came from `BytesMut::with_capacity(bucket.capacity)` or was restored
         // to that length by `PooledBytes::drop`, so the length stays within capacity.
-        // The exposed bytes are uninitialised until the caller writes them; see the
-        // note in `PooledBytes::drop`.
+        // The exposed bytes are uninitialised until the caller writes them.
         #[allow(unsafe_code)]
         unsafe {
             buf.set_len(requested_size);

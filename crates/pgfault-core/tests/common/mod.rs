@@ -7,7 +7,7 @@
 // `allow-*-in-tests` options encode. Integration test files are compiled as their
 // own crate, so those settings do not reach the helper functions below; the allow is
 // therefore stated once here, for test scaffolding only. Production code keeps the
-// deny (see the [workspace.lints] table in Cargo.toml).
+// deny.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(dead_code)] // each test crate uses a different subset of these helpers
 

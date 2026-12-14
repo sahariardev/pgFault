@@ -1,4 +1,4 @@
-//! HTTP control plane (task 8).
+//! HTTP control plane.
 //!
 //! The API is a thin front end over the chaos engine and the session registry:
 //! it validates rules, swaps immutable plans, and reads snapshots. It never
